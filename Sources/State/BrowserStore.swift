@@ -116,6 +116,8 @@ final class BrowserStore: ObservableObject {
     @Published var updateAvailableTag: String?
 
     private var inlineHUDHideTask: Task<Void, Never>?
+    private var isProbingVideoFullscreen: Bool = false
+    private var cloakedHLSURLCache: Set<String> = []
 
     let updateService = AppUpdateService()
     var viewportSize: CGSize = CGSize(width: 1920, height: 1080)
@@ -435,6 +437,7 @@ final class BrowserStore: ObservableObject {
         let oldUA = settings.userAgentProfile
         let oldAdBlock = settings.adBlockerEnabled
         let oldZoom = settings.pageZoomPercent
+        let oldTikTokAutoNext = settings.tikTokAutoNextEnabled
         mutate(&settings)
         persistence.saveSettings(settings)
 
@@ -448,6 +451,9 @@ final class BrowserStore: ObservableObject {
             }
             if settings.pageZoomPercent != oldZoom {
                 tab.engine.setPageZoom(percent: settings.pageZoomPercent)
+            }
+            if settings.tikTokAutoNextEnabled != oldTikTokAutoNext {
+                tab.engine.setTikTokAutoNextEnabled(settings.tikTokAutoNextEnabled)
             }
         }
         TVBPLogger.shared.info("SETTINGS", "Updated settings: engine=\(settings.searchEngine.rawValue) ua=\(settings.userAgentProfile.rawValue) adblock=\(settings.adBlockerEnabled) zoom=\(settings.pageZoomPercent)%")
@@ -657,6 +663,8 @@ final class BrowserStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.isToolbarFocused = false
+                self.focusRecoveryToken &+= 1
                 if didSubmit && !trimmed.isEmpty {
                     self.openInput(trimmed, inNewTab: inNewTab)
                 } else if !cancelled && !trimmed.isEmpty && trimmed != initial {
@@ -690,6 +698,7 @@ final class BrowserStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.suppressFocusinKeyboardUntil = ProcessInfo.processInfo.systemUptime + 1.2
+                self.focusRecoveryToken &+= 1
                 if cancelled && !didSubmit {
                     return
                 }
@@ -749,13 +758,28 @@ final class BrowserStore: ObservableObject {
     }
 
     private func enterInlineVideoFullscreen(on tab: LiveBrowserTab) {
+        guard !isInlineVideoFullscreen else { return }
         isInlineVideoFullscreen = true
         showTopBar = false
         isToolbarFocused = false
         activeOverlay = .none
-        tab.engine.enterInlineVideoFullscreen()
-        pulseInlineVideoHUD()
-        syncTelemetrySnapshot()
+        tab.engine.enterInlineVideoFullscreen { [weak self] mode in
+            Task { @MainActor in
+                guard let self else { return }
+                TVBPLogger.shared.info("VIDEO", "Inline CSS fullscreen result: \(mode)")
+                if mode == "none" {
+                    // Never leave user without cursor if no video/iframe could be expanded.
+                    self.isInlineVideoFullscreen = false
+                    self.showInlineVideoHUD = false
+                    self.showTopBar = true
+                    self.focusRecoveryToken &+= 1
+                    self.showToast("Không thể phóng lớn khung phát trên trang này")
+                } else {
+                    self.pulseInlineVideoHUD()
+                }
+                self.syncTelemetrySnapshot()
+            }
+        }
     }
 
     private func pulseInlineVideoHUD() {
@@ -791,13 +815,26 @@ final class BrowserStore: ObservableObject {
     }
 
     private func launchNativeVideoPlayer(for tab: LiveBrowserTab, candidate: MediaCandidate, streamURL: URL) {
+        if isInlineVideoFullscreen || activeVideoSession != nil || isProbingVideoFullscreen {
+            return
+        }
         let pageURL = URL(string: candidate.pageURLString) ?? tab.engine.currentURL
         let ua = settings.userAgentProfile.userAgentString
+        let urlKey = streamURL.absoluteString
 
+        if cloakedHLSURLCache.contains(urlKey) {
+            TVBPLogger.shared.info("VIDEO", "Cached image-cloaked HLS; entering instant inline HTML5 fullscreen")
+            enterInlineVideoFullscreen(on: tab)
+            return
+        }
+
+        isProbingVideoFullscreen = true
         probeHLSImageCloaked(streamURL: streamURL, pageURL: pageURL, userAgent: ua) { [weak self] isCloaked in
             Task { @MainActor in
                 guard let self else { return }
+                self.isProbingVideoFullscreen = false
                 if isCloaked {
+                    self.cloakedHLSURLCache.insert(urlKey)
                     TVBPLogger.shared.info("VIDEO", "Detected image-cloaked HLS segments (.png/.jpg); using instant inline HTML5 fullscreen (preserves subtitles & exact timestamp)")
                     self.enterInlineVideoFullscreen(on: tab)
                     return
@@ -999,6 +1036,7 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
             tab.urlString = urlStr
             let effectiveAdBlock = settings.adBlockerEnabled && !AdBlockEngine.isHost(urlStr, whitelistedIn: settings.adBlockWhitelistedHosts)
             tab.engine.setAdBlockCosmeticEnabled(effectiveAdBlock)
+            tab.engine.setTikTokAutoNextEnabled(settings.tikTokAutoNextEnabled)
             let cleanTitle = (title?.isEmpty == false) ? title! : URLResolver.displayAddress(for: urlStr)
             tab.title = cleanTitle
             history = persistence.recordVisit(title: cleanTitle, urlString: urlStr, existing: history)

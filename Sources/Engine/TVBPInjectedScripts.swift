@@ -26,7 +26,9 @@ enum TVBPInjectedScripts {
 
         var hostLower = String(location.hostname || '').toLowerCase();
         var isYouTubeHost = (hostLower === 'youtube.com' || hostLower.endsWith('.youtube.com') || hostLower === 'youtu.be');
+        var isTikTokHost = (hostLower === 'tiktok.com' || hostLower.endsWith('.tiktok.com'));
         var isSubframe = (window.top !== window.self);
+        window.__tvbpTikTokAutoNext = true;
 
         function post(channel, payload) {
             try {
@@ -144,6 +146,123 @@ enum TVBPInjectedScripts {
                     }
                 } catch (e) {}
             }, 160);
+        }
+
+        // TikTok Auto-Advance: automatically scroll/advance to the next video when the current clip finishes
+        // (handles TikTok's default video.loop=true via ended, near-end, and loop wrap-around detection).
+        if (isTikTokHost && !isSubframe) {
+            window.__tvbpLastTikTokAdvanceMs = 0;
+
+            function findActiveTikTokVideo() {
+                var vids = document.querySelectorAll('video');
+                var vw = window.innerWidth || 1920;
+                var vh = window.innerHeight || 1080;
+                var best = null;
+                var bestScore = -1;
+                for (var i = 0; i < vids.length; i++) {
+                    var v = vids[i];
+                    var dur = isFinite(v.duration) ? Number(v.duration) : 0;
+                    if (dur < 1.5) continue;
+                    var r = v.getBoundingClientRect();
+                    if (r.width < 120 || r.height < 120) continue;
+                    var visTop = Math.max(0, r.top);
+                    var visBot = Math.min(vh, r.bottom);
+                    var visLeft = Math.max(0, r.left);
+                    var visRight = Math.min(vw, r.right);
+                    var visArea = Math.max(0, visBot - visTop) * Math.max(0, visRight - visLeft);
+                    if (visArea < 10000) continue;
+                    var sc = visArea + (!v.paused ? 2000000 : 0);
+                    if (sc > bestScore) {
+                        bestScore = sc;
+                        best = v;
+                    }
+                }
+                return best;
+            }
+
+            function advanceTikTokFeed(finishedVideo) {
+                var now = Date.now();
+                if (now - (window.__tvbpLastTikTokAdvanceMs || 0) < 2800) return;
+                window.__tvbpLastTikTokAdvanceMs = now;
+                var dur = (finishedVideo && isFinite(finishedVideo.duration)) ? Math.round(finishedVideo.duration) : 0;
+                post('tvbpLog', { level: 'INFO', message: 'TIKTOK-AUTONEXT video finished (dur=' + dur + 's) -> advancing to next video', url: String(location.href || '') });
+
+                // 1) Click TikTok's native Next Video button if visible (detail / theater view)
+                var nextBtn = document.querySelector('button[data-e2e="arrow-right"], button[aria-label="Go to next video"], button[aria-label*="next video" i], [data-e2e="browse-video-next"]');
+                if (nextBtn && !nextBtn.disabled) {
+                    var nr = nextBtn.getBoundingClientRect();
+                    if (nr.width > 8 && nr.height > 8) {
+                        try { nextBtn.click(); } catch (e) {}
+                        return;
+                    }
+                }
+
+                // 2) Dispatch ArrowDown key (TikTok desktop web's native next-video shortcut)
+                var keyTarget = document.activeElement || document.body || document.documentElement;
+                ['keydown', 'keyup'].forEach(function(tp) {
+                    try {
+                        var ev = new KeyboardEvent(tp, { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40, bubbles: true, cancelable: true });
+                        keyTarget.dispatchEvent(ev);
+                        document.dispatchEvent(ev);
+                        window.dispatchEvent(ev);
+                    } catch (e) {}
+                });
+
+                // 3) Safety scroll fallback if feed did not snap to a new video within 480ms
+                var prevSrc = finishedVideo ? (finishedVideo.currentSrc || finishedVideo.src || '') : '';
+                var prevTop = finishedVideo ? finishedVideo.getBoundingClientRect().top : 0;
+                setTimeout(function() {
+                    try {
+                        var nowVid = findActiveTikTokVideo();
+                        var sameVid = (nowVid === finishedVideo) && Math.abs((nowVid ? nowVid.getBoundingClientRect().top : 9999) - prevTop) < 80;
+                        var sameSrc = nowVid && prevSrc && (nowVid.currentSrc || nowVid.src || '') === prevSrc;
+                        if (sameVid || sameSrc) {
+                            var scrolled = false;
+                            var p = finishedVideo ? finishedVideo.parentElement : null;
+                            while (p && p !== document.body && p !== document.documentElement) {
+                                var st = getComputedStyle(p);
+                                if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && p.scrollHeight > p.clientHeight + 80) {
+                                    var before = p.scrollTop;
+                                    p.scrollBy({ top: Math.round((window.innerHeight || 1080) * 0.92), behavior: 'smooth' });
+                                    if (p.scrollTop !== before) { scrolled = true; break; }
+                                }
+                                p = p.parentElement;
+                            }
+                            if (!scrolled) {
+                                window.scrollBy({ top: Math.round((window.innerHeight || 1080) * 0.92), behavior: 'smooth' });
+                            }
+                        }
+                    } catch (e) {}
+                }, 480);
+            }
+
+            setInterval(function() {
+                if (!window.__tvbpTikTokAutoNext) return;
+                if (window.__tvbpFocusedInput && document.activeElement === window.__tvbpFocusedInput) return;
+                try {
+                    var v = findActiveTikTokVideo();
+                    if (!v || v.paused) return;
+                    var dur = isFinite(v.duration) ? Number(v.duration) : 0;
+                    var cur = isFinite(v.currentTime) ? Number(v.currentTime) : 0;
+                    if (dur < 2.0) return;
+
+                    var prev = (typeof v.__tvbpTTLastTime === 'number') ? v.__tvbpTTLastTime : 0;
+                    var maxT = (typeof v.__tvbpTTMaxTime === 'number') ? v.__tvbpTTMaxTime : 0;
+                    if (cur > maxT) {
+                        maxT = cur;
+                        v.__tvbpTTMaxTime = maxT;
+                    }
+                    v.__tvbpTTLastTime = cur;
+
+                    var reachedEnd = !!v.ended || (cur >= dur - 0.28 && maxT >= dur * 0.5);
+                    var wrappedLoop = (prev >= dur - 1.2 && cur < 1.0 && maxT >= dur * 0.6);
+                    if (reachedEnd || wrappedLoop) {
+                        v.__tvbpTTMaxTime = 0;
+                        v.__tvbpTTLastTime = 0;
+                        advanceTikTokFeed(v);
+                    }
+                } catch (e) {}
+            }, 220);
         }
 
         // Cross-origin iframe click, hover, video extraction & pause/resume receiver (e.g. embed*.streamc.xyz)
@@ -797,6 +916,14 @@ enum TVBPInjectedScripts {
         """
     }
 
+    static func tikTokAutoNextScript(enabled: Bool) -> String {
+        """
+        (function() {
+            window.__tvbpTikTokAutoNext = \(enabled ? "true" : "false");
+        })();
+        """
+    }
+
     static func hoverAtPointScript(x: Double, y: Double) -> String {
         """
         (function() {
@@ -1387,46 +1514,111 @@ enum TVBPInjectedScripts {
 
     static let enterCSSVideoFullscreenScript: String = """
     (function() {
-        if (!document.getElementById('__tvbp_css_fs')) {
-            var style = document.createElement('style');
-            style.id = '__tvbp_css_fs';
-            style.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; margin: 0 !important; padding: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; } .__tvbp_fs_ancestor { overflow: visible !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; z-index: 2147483646 !important; }';
-            (document.head || document.documentElement).appendChild(style);
+        function saveAndApply(el, rules) {
+            if (!el || !el.style) return;
+            if (!el.hasAttribute('data-tvbp-fs-saved')) {
+                el.setAttribute('data-tvbp-fs-saved', el.getAttribute('style') || '');
+            }
+            for (var k in rules) {
+                if (Object.prototype.hasOwnProperty.call(rules, k)) {
+                    el.style.setProperty(k, rules[k], 'important');
+                }
+            }
         }
         function promoteAncestors(el) {
             var p = el && el.parentElement;
             while (p && p !== document.documentElement) {
+                saveAndApply(p, {
+                    'overflow': 'visible',
+                    'transform': 'none',
+                    'filter': 'none',
+                    'backdrop-filter': 'none',
+                    'perspective': 'none',
+                    'contain': 'none',
+                    'will-change': 'auto',
+                    'clip-path': 'none',
+                    'mask': 'none',
+                    'opacity': '1',
+                    'z-index': '2147483646'
+                });
                 p.classList.add('__tvbp_fs_ancestor');
                 p = p.parentElement;
             }
+            if (document.documentElement) {
+                saveAndApply(document.documentElement, { 'overflow': 'hidden' });
+                document.documentElement.classList.add('__tvbp_fs_ancestor');
+            }
+            if (document.body) {
+                saveAndApply(document.body, { 'overflow': 'hidden' });
+                document.body.classList.add('__tvbp_fs_ancestor');
+            }
         }
+        var fsRules = {
+            'position': 'fixed',
+            'top': '0',
+            'left': '0',
+            'right': '0',
+            'bottom': '0',
+            'width': '100vw',
+            'height': '100vh',
+            'min-width': '100vw',
+            'min-height': '100vh',
+            'max-width': 'none',
+            'max-height': 'none',
+            'margin': '0',
+            'padding': '0',
+            'border': '0',
+            'transform': 'none',
+            'z-index': '2147483647',
+            'background': '#000',
+            'object-fit': 'contain',
+            'display': 'block',
+            'visibility': 'visible',
+            'opacity': '1'
+        };
+
         var v = window.__tvbpActiveVideoElement || document.querySelector('video');
         if (v) {
-            window.__tvbpActiveVideoElement = v;
-            promoteAncestors(v);
-            v.classList.add('__tvbp_fs_video');
-            try { v.play(); } catch (e) {}
-            return 'video';
+            var vr = v.getBoundingClientRect();
+            if (vr.width >= 120 && vr.height >= 80) {
+                window.__tvbpActiveVideoElement = v;
+                promoteAncestors(v);
+                saveAndApply(v, fsRules);
+                v.classList.add('__tvbp_fs_video');
+                try { v.play(); } catch (e) {}
+                var vr2 = v.getBoundingClientRect();
+                return 'video:' + Math.round(vr2.width) + 'x' + Math.round(vr2.height);
+            }
         }
-        // Fallback for cross-origin embed players (e.g. nguonc.com / vsmov.com iframe)
+
+        // Cross-origin embed players (e.g. vsmov.com -> streamvsmov.com, nguonc.com -> streamc.xyz)
         var frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
         var bestFrame = null;
-        var bestArea = 0;
+        var bestScore = -1;
         for (var i = 0; i < frames.length; i++) {
-            var r = frames[i].getBoundingClientRect();
-            if (r.width >= 240 && r.height >= 140) {
-                var area = r.width * r.height;
-                if (area > bestArea) {
-                    bestArea = area;
-                    bestFrame = frames[i];
-                }
+            var f = frames[i];
+            var r = f.getBoundingClientRect();
+            if (r.width < 200 || r.height < 120) continue;
+            var srcLower = String(f.src || '').toLowerCase();
+            var sc = r.width * r.height;
+            if (srcLower.indexOf('stream') !== -1 || srcLower.indexOf('embed') !== -1 || srcLower.indexOf('video') !== -1 || srcLower.indexOf('player') !== -1) {
+                sc += 5000000;
+            }
+            if (f.closest && f.closest('#dooplay_player_response, .dooplay_player, #playcontainer, .player')) {
+                sc += 5000000;
+            }
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestFrame = f;
             }
         }
         if (bestFrame) {
             promoteAncestors(bestFrame);
+            saveAndApply(bestFrame, fsRules);
             bestFrame.classList.add('__tvbp_fs_video');
             try { bestFrame.contentWindow.postMessage({ __tvbpBridge: 'enterCSSFullscreen' }, '*'); } catch (e) {}
-            return 'iframe';
+            var fr2 = bestFrame.getBoundingClientRect();
+            return 'iframe:' + Math.round(fr2.width) + 'x' + Math.round(fr2.height);
         }
         return 'none';
     })();
@@ -1434,13 +1626,25 @@ enum TVBPInjectedScripts {
 
     static let exitCSSVideoFullscreenScript: String = """
     (function() {
+        var saved = document.querySelectorAll('[data-tvbp-fs-saved]');
+        for (var i = 0; i < saved.length; i++) {
+            var prev = saved[i].getAttribute('data-tvbp-fs-saved');
+            saved[i].removeAttribute('data-tvbp-fs-saved');
+            if (prev) {
+                saved[i].setAttribute('style', prev);
+            } else {
+                saved[i].removeAttribute('style');
+            }
+            saved[i].classList.remove('__tvbp_fs_video');
+            saved[i].classList.remove('__tvbp_fs_ancestor');
+        }
         var vids = document.querySelectorAll('.__tvbp_fs_video');
-        for (var i = 0; i < vids.length; i++) {
-            vids[i].classList.remove('__tvbp_fs_video');
+        for (var j = 0; j < vids.length; j++) {
+            vids[j].classList.remove('__tvbp_fs_video');
         }
         var ancs = document.querySelectorAll('.__tvbp_fs_ancestor');
-        for (var j = 0; j < ancs.length; j++) {
-            ancs[j].classList.remove('__tvbp_fs_ancestor');
+        for (var k = 0; k < ancs.length; k++) {
+            ancs[k].classList.remove('__tvbp_fs_ancestor');
         }
         var frames = document.querySelectorAll('iframe');
         for (var fi = 0; fi < frames.length; fi++) {

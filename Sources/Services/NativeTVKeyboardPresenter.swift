@@ -62,24 +62,35 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
         let alert = UIAlertController(title: displayTitle, message: nil, preferredStyle: .alert)
         activeAlert = alert
 
-        let finalize: (_ text: String, _ didSubmit: Bool, _ cancelled: Bool) -> Void = { [weak self] text, didSubmit, cancelled in
+        let finalize: (_ text: String, _ didSubmit: Bool, _ cancelled: Bool) -> Void = { [weak self, weak alert] text, didSubmit, cancelled in
             guard let self, !self.completionFired else { return }
             self.completionFired = true
             self.activeAlert = nil
             self.isPresenting = false
+            // Defensive cleanup: if the alert is still on screen after keyboard exit, dismiss it via its presenter.
+            if let alert, let presenter = alert.presentingViewController, !alert.isBeingDismissed {
+                presenter.dismiss(animated: false)
+            }
             TVBPLogger.shared.info("KEYBOARD", "Native tvOS keyboard finished (submit=\(didSubmit), cancelled=\(cancelled), chars=\(text.count))")
             onComplete(text, didSubmit, cancelled)
         }
 
         alert.addTextField { [weak self, weak alert] tf in
             self?.configure(textField: tf, placeholder: placeholder.isEmpty ? displayTitle : placeholder, initialText: initialText, mode: mode)
-            // Pressing Search / Go / Done directly on the full-screen Apple TV keyboard or iPhone Continuity Keyboard
-            // dismisses the alert immediately and submits the typed value cleanly.
+            // Pressing Search / Go / Done directly on the full-screen Apple TV keyboard or iPhone Continuity Keyboard:
+            // On tvOS 26, UISystemInputViewController is presented ON TOP of UIAlertController, so we MUST dismiss
+            // via alert.presentingViewController (otherwise alert.dismiss only closes the keyboard and leaves the box visible).
             tf.addAction(UIAction { [weak alert] _ in
                 guard let alert else { return }
                 let typed = alert.textFields?.first?.text ?? ""
-                alert.dismiss(animated: true) {
-                    finalize(typed, true, false)
+                if let presenter = alert.presentingViewController {
+                    presenter.dismiss(animated: true) {
+                        finalize(typed, true, false)
+                    }
+                } else {
+                    alert.dismiss(animated: true) {
+                        finalize(typed, true, false)
+                    }
                 }
             }, for: .editingDidEndOnExit)
         }
@@ -121,7 +132,11 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
     func dismissIfActive() {
         if let alert = activeAlert {
             completionFired = true
-            alert.dismiss(animated: false)
+            if let presenter = alert.presentingViewController {
+                presenter.dismiss(animated: false)
+            } else {
+                alert.dismiss(animated: false)
+            }
             activeAlert = nil
         }
         isPresenting = false

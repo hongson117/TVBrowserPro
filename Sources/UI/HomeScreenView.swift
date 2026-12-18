@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import TVBrowserCore
 
@@ -10,16 +11,20 @@ struct HomeScreenView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 36) {
+            VStack(alignment: .leading, spacing: 24) {
                 headerSection
                 searchHeroSection
                 bookmarksSection
                 if !store.history.isEmpty {
                     recentHistorySection
                 }
+                HomePromoBannerCarousel {
+                    store.openInput("https://liensonoptic.vn", inNewTab: false)
+                }
             }
             .padding(.horizontal, 72)
-            .padding(.vertical, 44)
+            .padding(.top, 26)
+            .padding(.bottom, 28)
         }
         .background(
             LinearGradient(
@@ -184,40 +189,41 @@ struct HomeScreenView: View {
     }
 
     private var bookmarksSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Website yêu thích")
-                .font(.system(size: 28, weight: .bold))
+                .font(.system(size: 26, weight: .bold))
                 .foregroundColor(.white)
 
-            LazyVGrid(columns: columns, spacing: 26) {
+            LazyVGrid(columns: columns, spacing: 18) {
                 ForEach(store.bookmarks) { item in
                     Button {
                         store.openInput(item.urlString, inNewTab: false)
                     } label: {
-                        HStack(spacing: 18) {
-                            RoundedRectangle(cornerRadius: 14)
+                        HStack(spacing: 16) {
+                            RoundedRectangle(cornerRadius: 12)
                                 .fill(Color(hex: item.accentHex))
-                                .frame(width: 58, height: 58)
+                                .frame(width: 52, height: 52)
                                 .overlay(
                                     Text(item.badgeGlyph)
-                                        .font(.system(size: 28, weight: .heavy))
+                                        .font(.system(size: 25, weight: .heavy))
                                         .foregroundColor(.white)
                                 )
 
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(item.title)
-                                    .font(.system(size: 23, weight: .bold))
+                                    .font(.system(size: 22, weight: .bold))
                                     .foregroundColor(.white)
                                     .lineLimit(1)
                                 Text(item.hostDisplay)
-                                    .font(.system(size: 17))
+                                    .font(.system(size: 16))
                                     .foregroundColor(.white.opacity(0.65))
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(18)
-                        .frame(maxWidth: .infinity, minHeight: 102, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
                     }
                 }
             }
@@ -225,34 +231,87 @@ struct HomeScreenView: View {
     }
 
     private var recentHistorySection: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Truy cập gần đây")
-                .font(.system(size: 26, weight: .bold))
+                .font(.system(size: 24, weight: .bold))
                 .foregroundColor(.white)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 20) {
+                HStack(spacing: 18) {
                     ForEach(store.history.prefix(10)) { entry in
                         Button {
                             store.openInput(entry.urlString, inNewTab: false)
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(entry.title)
-                                    .font(.system(size: 20, weight: .semibold))
+                                    .font(.system(size: 19, weight: .semibold))
                                     .foregroundColor(.white)
                                     .lineLimit(1)
                                 Text(entry.hostDisplay)
-                                    .font(.system(size: 16))
+                                    .font(.system(size: 15))
                                     .foregroundColor(.white.opacity(0.6))
                                     .lineLimit(1)
                             }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
-                            .frame(width: 300, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .frame(width: 290, alignment: .leading)
                         }
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+/// Auto-rotating 5-slide Liên Sơn Optical showcase banner placed cleanly below Bookmarks & History
+/// so it never overlaps any bookmark tile or control button on Apple TV.
+private struct HomePromoBannerCarousel: View {
+    let onOpenWebsite: () -> Void
+
+    private let banners: [String] = [
+        "PromoBanner1",
+        "PromoBanner2",
+        "PromoBanner3",
+        "PromoBanner4",
+        "PromoBanner5"
+    ]
+
+    @State private var currentIndex: Int = 0
+    private let timer = Timer.publish(every: 6.0, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Button(action: onOpenWebsite) {
+                ZStack {
+                    Image(banners[currentIndex])
+                        .resizable()
+                        .aspectRatio(1920.0 / 420.0, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .id(currentIndex)
+                        .transition(.opacity)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1.5)
+                )
+            }
+            .buttonStyle(.card)
+
+            HStack(spacing: 10) {
+                ForEach(0..<banners.count, id: \.self) { idx in
+                    Capsule()
+                        .fill(idx == currentIndex ? Color.cyan : Color.white.opacity(0.28))
+                        .frame(width: idx == currentIndex ? 28 : 10, height: 8)
+                        .animation(.easeInOut(duration: 0.25), value: currentIndex)
+                }
+            }
+        }
+        .padding(.top, 6)
+        .onReceive(timer) { _ in
+            withAnimation(.easeInOut(duration: 0.65)) {
+                currentIndex = (currentIndex + 1) % banners.count
             }
         }
     }

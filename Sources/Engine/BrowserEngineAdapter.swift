@@ -54,6 +54,7 @@ protocol BrowserEngineAdapter: AnyObject {
     func setUserAgent(_ ua: String)
     func setPageZoom(percent: Int)
     func setAdBlockCosmeticEnabled(_ enabled: Bool)
+    func setTikTokAutoNextEnabled(_ enabled: Bool)
 
     func hoverAt(point: CGPoint, completion: @escaping (CursorHoverKind) -> Void)
     func tapAt(point: CGPoint, completion: @escaping (WebTapResult) -> Void)
@@ -64,7 +65,7 @@ protocol BrowserEngineAdapter: AnyObject {
     func extractActiveVideo(at point: CGPoint?, completion: @escaping (VideoExtractionResult) -> Void)
     func pauseAllVideosForNativeHandover()
     func resumePageVideoAfterNativeDismiss(at seconds: Double?)
-    func enterInlineVideoFullscreen()
+    func enterInlineVideoFullscreen(completion: ((String) -> Void)?)
     func exitInlineVideoFullscreen()
     func controlInlineVideo(action: String)
 
@@ -140,6 +141,10 @@ final class WebKitEngineAdapter: NSObject, BrowserEngineAdapter {
     func setAdBlockCosmeticEnabled(_ enabled: Bool) {
         adBlockCosmeticEnabled = enabled
         webView.evaluateJavaScript(TVBPInjectedScripts.adBlockCSSScript(enabled: enabled), completion: nil)
+    }
+
+    func setTikTokAutoNextEnabled(_ enabled: Bool) {
+        webView.evaluateJavaScript(TVBPInjectedScripts.tikTokAutoNextScript(enabled: enabled), completion: nil)
     }
 
     func hoverAt(point: CGPoint, completion: @escaping (CursorHoverKind) -> Void) {
@@ -279,8 +284,10 @@ final class WebKitEngineAdapter: NSObject, BrowserEngineAdapter {
         webView.evaluateJavaScript(TVBPInjectedScripts.resumePageVideoScript(seekTo: seconds), completion: nil)
     }
 
-    func enterInlineVideoFullscreen() {
-        webView.evaluateJavaScript(TVBPInjectedScripts.enterCSSVideoFullscreenScript, completion: nil)
+    func enterInlineVideoFullscreen(completion: ((String) -> Void)? = nil) {
+        webView.evaluateJavaScript(TVBPInjectedScripts.enterCSSVideoFullscreenScript) { result, _ in
+            completion?((result as? String) ?? "none")
+        }
     }
 
     func exitInlineVideoFullscreen() {

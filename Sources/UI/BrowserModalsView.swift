@@ -449,6 +449,10 @@ struct SettingsModalView: View {
                         store.updateSettings { $0.preferNativeVideoPlayer.toggle() }
                     }
 
+                    settingRow(title: "Tự chuyển video TikTok khi hết", value: store.settings.tikTokAutoNextEnabled ? "Đang bật" : "Đang tắt") {
+                        store.updateSettings { $0.tikTokAutoNextEnabled.toggle() }
+                    }
+
                     settingRow(title: "Thu phóng trang web", value: "\(store.settings.pageZoomPercent)%") {
                         let steps = [75, 90, 100, 115, 125, 150]
                         let idx = steps.firstIndex(of: store.settings.pageZoomPercent) ?? 2

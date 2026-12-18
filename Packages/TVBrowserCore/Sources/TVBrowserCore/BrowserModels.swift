@@ -173,6 +173,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
     public var adBlockerEnabled: Bool
     public var adBlockWhitelistedHosts: [String]
     public var preferNativeVideoPlayer: Bool
+    public var tikTokAutoNextEnabled: Bool
     public var pageZoomPercent: Int
     public var cursorSensitivity: Double
     public var remoteServerEnabled: Bool
@@ -184,6 +185,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         adBlockerEnabled: Bool = true,
         adBlockWhitelistedHosts: [String] = [],
         preferNativeVideoPlayer: Bool = true,
+        tikTokAutoNextEnabled: Bool = true,
         pageZoomPercent: Int = 100,
         cursorSensitivity: Double = 1.0,
         remoteServerEnabled: Bool = true,
@@ -194,6 +196,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         self.adBlockerEnabled = adBlockerEnabled
         self.adBlockWhitelistedHosts = adBlockWhitelistedHosts
         self.preferNativeVideoPlayer = preferNativeVideoPlayer
+        self.tikTokAutoNextEnabled = tikTokAutoNextEnabled
         self.pageZoomPercent = min(max(pageZoomPercent, 75), 150)
         self.cursorSensitivity = min(max(cursorSensitivity, 0.3), 2.0)
         self.remoteServerEnabled = remoteServerEnabled
@@ -202,7 +205,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case searchEngine, userAgentProfile, adBlockerEnabled, adBlockWhitelistedHosts
-        case preferNativeVideoPlayer, pageZoomPercent, cursorSensitivity
+        case preferNativeVideoPlayer, tikTokAutoNextEnabled, pageZoomPercent, cursorSensitivity
         case remoteServerEnabled, diagnosticLogServerEnabled
     }
 
@@ -213,6 +216,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         self.adBlockerEnabled = try c.decodeIfPresent(Bool.self, forKey: .adBlockerEnabled) ?? true
         self.adBlockWhitelistedHosts = try c.decodeIfPresent([String].self, forKey: .adBlockWhitelistedHosts) ?? []
         self.preferNativeVideoPlayer = try c.decodeIfPresent(Bool.self, forKey: .preferNativeVideoPlayer) ?? true
+        self.tikTokAutoNextEnabled = try c.decodeIfPresent(Bool.self, forKey: .tikTokAutoNextEnabled) ?? true
         let zoom = try c.decodeIfPresent(Int.self, forKey: .pageZoomPercent) ?? 100
         self.pageZoomPercent = min(max(zoom, 75), 150)
         let sens = try c.decodeIfPresent(Double.self, forKey: .cursorSensitivity) ?? 1.0
