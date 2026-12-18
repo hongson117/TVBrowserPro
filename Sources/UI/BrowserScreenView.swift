@@ -408,7 +408,7 @@ private struct BrowserTopBarView: View {
                     }
                     .foregroundColor(tab.hasPlayableVideo ? .cyan : .white)
                     .padding(.horizontal, tab.hasPlayableVideo ? 12 : 0)
-                    .frame(minWidth: 46, height: 46)
+                    .frame(minWidth: 46, minHeight: 46, maxHeight: 46)
                 }
 
                 Button {
