@@ -1,0 +1,11 @@
+.DS_Store
+build/
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+*.xcarchive
+Packages/TVBrowserCore/.build/
+Packages/TVBrowserCore/.swiftpm/
+DerivedData/
+__pycache__/
+*.pyc

@@ -1,0 +1,809 @@
+import CoreGraphics
+import Foundation
+import SwiftUI
+import TVBrowserCore
+import UIKit
+
+enum BrowserOverlay: Equatable {
+    case none
+    case omnibox
+    case tabOverview
+    case bookmarksHistory
+    case settings
+    case diagnostics
+    case remoteQR
+    case webTextInput
+    case appUpdate
+}
+
+struct NativeVideoSession: Identifiable {
+    let id = UUID()
+    let tabID: UUID
+    let streamURL: URL
+    let pageURL: URL?
+    let userAgent: String
+    let cookies: [HTTPCookie]
+    let startTimeSeconds: Double
+    let subtitleTracks: [SubtitleTrackCandidate]
+}
+
+struct JSDialogRequest: Identifiable {
+    let id = UUID()
+    let message: String
+    let isConfirm: Bool
+    let onAlertComplete: (() -> Void)?
+    let onConfirmComplete: ((Bool) -> Void)?
+}
+
+@MainActor
+final class LiveBrowserTab: Identifiable, ObservableObject {
+    let id: UUID
+    @Published var title: String
+    @Published var urlString: String
+    @Published var isHome: Bool
+    @Published var isLoading: Bool = false
+    @Published var estimatedProgress: Double = 0
+    @Published var canGoBack: Bool = false
+    @Published var canGoForward: Bool = false
+    @Published var lastErrorMessage: String?
+
+    var capturedMedia: [MediaCandidate] = []
+    let engine: WebKitEngineAdapter
+
+    init(record: TabRecord, userAgent: String, adBlockEnabled: Bool, pageZoomPercent: Int) {
+        self.id = record.id
+        self.title = record.title
+        self.urlString = record.urlString
+        self.isHome = record.isHome
+        self.engine = WebKitEngineAdapter(
+            userAgent: userAgent,
+            adBlockEnabled: adBlockEnabled,
+            pageZoomPercent: pageZoomPercent
+        )
+    }
+
+    var record: TabRecord {
+        TabRecord(
+            id: id,
+            title: title,
+            urlString: urlString,
+            isHome: isHome,
+            lastAccessedAt: Date()
+        )
+    }
+}
+
+@MainActor
+final class BrowserStore: ObservableObject {
+    static let maxTabs = 12
+
+    @Published var tabs: [LiveBrowserTab] = []
+    @Published var activeTabID: UUID?
+    @Published var bookmarks: [BookmarkItem] = []
+    @Published var history: [HistoryEntry] = []
+    @Published var settings: BrowserSettings = BrowserSettings()
+
+    @Published var cursorMode: CursorMode = .cursor
+    @Published var cursorPosition: CursorPoint = CursorPoint(x: 960, y: 540)
+    @Published var cursorHoverKind: CursorHoverKind = .default
+    @Published var cursorClickPulse: Int = 0
+    @Published var isToolbarFocused: Bool = false
+    @Published var showTopBar: Bool = true
+
+    @Published var activeOverlay: BrowserOverlay = .none
+    @Published var activeInputState: ActiveInputState = ActiveInputState()
+    @Published var activeVideoSession: NativeVideoSession?
+    @Published var isInlineVideoFullscreen: Bool = false
+    @Published var activeJSDialog: JSDialogRequest?
+    @Published var statusToast: String?
+    @Published var updateAvailableTag: String?
+
+    let updateService = AppUpdateService()
+    var viewportSize: CGSize = CGSize(width: 1920, height: 1080)
+
+    private let persistence: PersistenceStore
+    private var adBlocker = AdBlockEngine()
+    private var toastClearTask: Task<Void, Never>?
+
+    init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dataDir = appSupport.appendingPathComponent("TVBrowserPro", isDirectory: true)
+        self.persistence = PersistenceStore(baseDirectory: dataDir)
+
+        self.settings = persistence.loadSettings()
+        self.bookmarks = persistence.loadBookmarks()
+        self.history = persistence.loadHistory()
+
+        restoreSessionOrCreateHomeTab()
+        registerTelemetry()
+        scheduleStartupUpdateCheck()
+    }
+
+    private func scheduleStartupUpdateCheck() {
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self else { return }
+            self.updateService.checkForUpdates(silent: true)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if case .updateAvailable(let info) = self.updateService.status {
+                self.updateAvailableTag = info.tagName
+                self.showToast("Có bản cập nhật mới \(info.tagName) trên GitHub")
+            }
+        }
+    }
+
+    func checkForUpdatesNow() {
+        updateService.checkForUpdates(silent: false)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard let self else { return }
+            if case .updateAvailable(let info) = self.updateService.status {
+                self.updateAvailableTag = info.tagName
+            } else {
+                self.updateAvailableTag = nil
+            }
+        }
+    }
+
+    var activeTab: LiveBrowserTab? {
+        if let activeTabID, let match = tabs.first(where: { $0.id == activeTabID }) {
+            return match
+        }
+        return tabs.first
+    }
+
+    var isCurrentPageBookmarked: Bool {
+        guard let url = activeTab?.urlString, !url.isEmpty else { return false }
+        return bookmarks.contains { $0.urlString.caseInsensitiveCompare(url) == .orderedSame }
+    }
+
+    // MARK: - Session & Tabs
+
+    private func restoreSessionOrCreateHomeTab() {
+        if let snapshot = persistence.loadSession(), !snapshot.tabs.isEmpty {
+            let restored = snapshot.tabs.prefix(Self.maxTabs).map { makeLiveTab(from: $0) }
+            self.tabs = Array(restored)
+            if let wantedID = snapshot.activeTabID, tabs.contains(where: { $0.id == wantedID }) {
+                self.activeTabID = wantedID
+            } else {
+                self.activeTabID = tabs.first?.id
+            }
+            for tab in tabs where !tab.isHome && !tab.urlString.isEmpty {
+                if let url = URL(string: tab.urlString) {
+                    tab.engine.load(url: url)
+                }
+            }
+            TVBPLogger.shared.info("TABS", "Restored \(tabs.count) tab(s) from saved session")
+        } else {
+            let homeTab = makeLiveTab(from: TabRecord())
+            self.tabs = [homeTab]
+            self.activeTabID = homeTab.id
+            TVBPLogger.shared.info("TABS", "Initialized fresh Home tab")
+        }
+    }
+
+    private func makeLiveTab(from record: TabRecord) -> LiveBrowserTab {
+        let tab = LiveBrowserTab(
+            record: record,
+            userAgent: settings.userAgentProfile.userAgentString,
+            adBlockEnabled: settings.adBlockerEnabled,
+            pageZoomPercent: settings.pageZoomPercent
+        )
+        tab.engine.delegate = self
+        return tab
+    }
+
+    func persistSession() {
+        let snap = SessionSnapshot(tabs: tabs.map(\.record), activeTabID: activeTabID)
+        persistence.saveSession(snap)
+    }
+
+    @discardableResult
+    func createNewTab(urlString: String? = nil, switchToNew: Bool = true) -> LiveBrowserTab {
+        if tabs.count >= Self.maxTabs, let oldest = tabs.first(where: { $0.id != activeTabID }) {
+            closeTab(id: oldest.id)
+        }
+
+        let record = TabRecord(
+            title: urlString == nil ? "Home" : URLResolver.displayAddress(for: urlString ?? ""),
+            urlString: urlString ?? "",
+            isHome: urlString == nil
+        )
+        let tab = makeLiveTab(from: record)
+        tabs.append(tab)
+        if switchToNew {
+            activeTabID = tab.id
+            isToolbarFocused = false
+        }
+        if let urlString, let url = URL(string: urlString) {
+            tab.isHome = false
+            tab.engine.load(url: url)
+        }
+        persistSession()
+        TVBPLogger.shared.info("TABS", "Created tab \(tab.id.uuidString.prefix(6)) total=\(tabs.count)")
+        return tab
+    }
+
+    func selectTab(id: UUID) {
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        activeTabID = id
+        activeOverlay = .none
+        isToolbarFocused = false
+        persistSession()
+    }
+
+    func closeTab(id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let removed = tabs.remove(at: idx)
+        removed.engine.teardown()
+        TVBPLogger.shared.info("TABS", "Closed tab \(id.uuidString.prefix(6)) remaining=\(tabs.count)")
+
+        if tabs.isEmpty {
+            let fresh = makeLiveTab(from: TabRecord())
+            tabs = [fresh]
+            activeTabID = fresh.id
+        } else if activeTabID == id {
+            let nextIdx = min(idx, tabs.count - 1)
+            activeTabID = tabs[nextIdx].id
+        }
+        persistSession()
+    }
+
+    // MARK: - Navigation
+
+    func openInput(_ rawInput: String, inNewTab: Bool = false) {
+        let resolution = URLResolver.resolve(rawInput, searchEngine: settings.searchEngine)
+        let targetURL: URL
+        switch resolution {
+        case .navigate(let url):
+            targetURL = url
+        case .search(let url, _):
+            targetURL = url
+        case .invalid:
+            showToast("URL không hợp lệ")
+            TVBPLogger.shared.warn("NAV", "Rejected invalid omnibox input: \(rawInput)")
+            return
+        }
+
+        activeOverlay = .none
+        isToolbarFocused = false
+        isInlineVideoFullscreen = false
+
+        let targetTab: LiveBrowserTab
+        if inNewTab {
+            targetTab = createNewTab(urlString: targetURL.absoluteString, switchToNew: true)
+            return
+        } else if let current = activeTab {
+            targetTab = current
+        } else {
+            targetTab = createNewTab(urlString: targetURL.absoluteString, switchToNew: true)
+            return
+        }
+
+        targetTab.isHome = false
+        targetTab.urlString = targetURL.absoluteString
+        targetTab.title = URLResolver.displayAddress(for: targetURL.absoluteString)
+        targetTab.lastErrorMessage = nil
+        targetTab.capturedMedia.removeAll()
+        targetTab.engine.load(url: targetURL)
+        persistSession()
+        TVBPLogger.shared.info("NAV", "Loading \(targetURL.absoluteString)")
+    }
+
+    func goHome() {
+        guard let tab = activeTab else { return }
+        exitInlineVideoIfNeeded()
+        tab.engine.stopLoading()
+        tab.isHome = true
+        tab.title = "Home"
+        tab.isLoading = false
+        tab.estimatedProgress = 0
+        activeOverlay = .none
+        isToolbarFocused = false
+        persistSession()
+    }
+
+    func goBack() {
+        guard let tab = activeTab, !tab.isHome else { return }
+        if isInlineVideoFullscreen {
+            exitInlineVideoIfNeeded()
+            return
+        }
+        if tab.canGoBack {
+            tab.engine.goBack()
+        } else {
+            goHome()
+        }
+    }
+
+    func goForward() {
+        guard let tab = activeTab, !tab.isHome, tab.canGoForward else { return }
+        tab.engine.goForward()
+    }
+
+    func reloadOrStop() {
+        guard let tab = activeTab, !tab.isHome else { return }
+        if tab.isLoading {
+            tab.engine.stopLoading()
+        } else {
+            tab.engine.reload()
+        }
+    }
+
+    // MARK: - Bookmarks & History
+
+    func toggleBookmarkForCurrentPage() {
+        guard let tab = activeTab, !tab.isHome, !tab.urlString.isEmpty else {
+            showToast("Hãy mở một trang web để lưu Bookmark")
+            return
+        }
+        if let idx = bookmarks.firstIndex(where: { $0.urlString.caseInsensitiveCompare(tab.urlString) == .orderedSame }) {
+            let removed = bookmarks.remove(at: idx)
+            persistence.saveBookmarks(bookmarks)
+            showToast("Đã bỏ lưu: \(removed.title)")
+        } else {
+            let palette = ["#38BDF8", "#6366F1", "#10B981", "#F59E0B", "#EC4899", "#8B5CF6"]
+            let color = palette[bookmarks.count % palette.count]
+            let title = tab.title.isEmpty ? URLResolver.displayAddress(for: tab.urlString) : tab.title
+            let item = BookmarkItem(title: title, urlString: tab.urlString, accentHex: color)
+            bookmarks.insert(item, at: 0)
+            persistence.saveBookmarks(bookmarks)
+            showToast("Đã lưu Bookmark: \(title)")
+        }
+    }
+
+    func removeBookmark(id: UUID) {
+        bookmarks.removeAll { $0.id == id }
+        persistence.saveBookmarks(bookmarks)
+    }
+
+    func removeHistoryEntry(id: UUID) {
+        history.removeAll { $0.id == id }
+        persistence.saveHistory(history)
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        persistence.saveHistory([])
+        showToast("Đã xóa toàn bộ lịch sử")
+    }
+
+    // MARK: - Settings & Privacy
+
+    func updateSettings(_ mutate: (inout BrowserSettings) -> Void) {
+        let oldUA = settings.userAgentProfile
+        let oldAdBlock = settings.adBlockerEnabled
+        let oldZoom = settings.pageZoomPercent
+        mutate(&settings)
+        persistence.saveSettings(settings)
+
+        for tab in tabs {
+            if settings.userAgentProfile != oldUA {
+                tab.engine.setUserAgent(settings.userAgentProfile.userAgentString)
+            }
+            if settings.adBlockerEnabled != oldAdBlock {
+                tab.engine.setAdBlockCosmeticEnabled(settings.adBlockerEnabled)
+            }
+            if settings.pageZoomPercent != oldZoom {
+                tab.engine.setPageZoom(percent: settings.pageZoomPercent)
+            }
+        }
+        TVBPLogger.shared.info("SETTINGS", "Updated settings: engine=\(settings.searchEngine.rawValue) ua=\(settings.userAgentProfile.rawValue) adblock=\(settings.adBlockerEnabled) zoom=\(settings.pageZoomPercent)%")
+    }
+
+    func clearWebsiteCache() {
+        TVBPWebKitView.clearAllWebsiteData { [weak self] in
+            Task { @MainActor in
+                TVBPLogger.shared.info("PRIVACY", "Cleared WebKit website data & cache")
+                self?.showToast("Đã xóa bộ nhớ đệm web")
+            }
+        }
+    }
+
+    func clearWebsiteCookies() {
+        TVBPWebKitView.clearAllCookies { [weak self] in
+            Task { @MainActor in
+                TVBPLogger.shared.info("PRIVACY", "Cleared WebKit cookies")
+                self?.showToast("Đã xóa Cookies")
+            }
+        }
+    }
+
+    // MARK: - Cursor, Scroll & Siri Remote Input
+
+    func updateViewport(_ size: CGSize) {
+        guard size.width > 100, size.height > 100 else { return }
+        viewportSize = size
+        let vp = currentCursorViewport()
+        cursorPosition = CursorPoint(
+            x: min(max(0, cursorPosition.x), vp.width - 1),
+            y: min(max(vp.topInset, cursorPosition.y), vp.height - 1)
+        )
+    }
+
+    private func currentCursorViewport() -> CursorViewport {
+        CursorViewport(
+            width: Double(viewportSize.width),
+            height: Double(viewportSize.height),
+            topInset: showTopBar ? 88 : 0,
+            bottomInset: 0
+        )
+    }
+
+    func toggleCursorMode() {
+        cursorMode = (cursorMode == .cursor) ? .scroll : .cursor
+        showToast(cursorMode == .cursor ? "Con trỏ chuột (Cursor Mode)" : "Cuộn trang (Scroll Mode)")
+    }
+
+    func moveCursor(deltaX: Double, deltaY: Double) {
+        guard let tab = activeTab, !tab.isHome, activeOverlay == .none else { return }
+        if cursorMode == .scroll {
+            tab.engine.scrollBy(dx: CGFloat(deltaX * 2.5), dy: CGFloat(deltaY * 2.5))
+            return
+        }
+
+        let vp = currentCursorViewport()
+        let step = CursorPhysics.applyMove(
+            current: cursorPosition,
+            deltaX: deltaX,
+            deltaY: deltaY,
+            sensitivity: settings.cursorSensitivity,
+            viewport: vp
+        )
+        cursorPosition = step.position
+
+        if abs(step.autoScrollDeltaX) > 0.5 || abs(step.autoScrollDeltaY) > 0.5 {
+            tab.engine.scrollBy(dx: CGFloat(step.autoScrollDeltaX), dy: CGFloat(step.autoScrollDeltaY))
+        }
+
+        let webPoint = webViewPoint(fromScreenPoint: step.position)
+        tab.engine.hoverAt(point: webPoint) { [weak self] kind in
+            Task { @MainActor in
+                self?.cursorHoverKind = kind
+            }
+        }
+    }
+
+    func scrollActivePage(dx: Double, dy: Double) {
+        guard let tab = activeTab, !tab.isHome else { return }
+        tab.engine.scrollBy(dx: CGFloat(dx), dy: CGFloat(dy))
+    }
+
+    func clickAtCursor() {
+        guard let tab = activeTab, !tab.isHome, activeOverlay == .none else { return }
+        cursorClickPulse &+= 1
+        let webPoint = webViewPoint(fromScreenPoint: cursorPosition)
+        TVBPLogger.shared.debug("INPUT", "Cursor click at web=(\(Int(webPoint.x)),\(Int(webPoint.y)))")
+
+        tab.engine.tapAt(point: webPoint) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                if result.isTextInput, let state = result.inputState {
+                    self.activeInputState = state
+                    self.activeOverlay = .webTextInput
+                }
+            }
+        }
+    }
+
+    func submitWebInput(text: String, fieldID: String?, submit: Bool) {
+        guard let tab = activeTab else { return }
+        activeInputState.value = text
+        tab.engine.setInputValue(text, fieldID: fieldID ?? activeInputState.fieldID, submit: submit) { [weak self] ok in
+            Task { @MainActor in
+                if !ok {
+                    TVBPLogger.shared.warn("INPUT", "No active DOM input accepted text update")
+                }
+                if submit {
+                    self?.activeOverlay = .none
+                    self?.activeInputState.isFocused = false
+                }
+            }
+        }
+    }
+
+    private func webViewPoint(fromScreenPoint point: CursorPoint) -> CGPoint {
+        let topOffset = showTopBar ? 88.0 : 0.0
+        return CGPoint(x: point.x, y: max(0, point.y - topOffset))
+    }
+
+    // MARK: - HTML5 Video & Native Fullscreen Handover
+
+    func triggerFullscreenVideo(atScreenPoint point: CursorPoint? = nil) {
+        guard let tab = activeTab, !tab.isHome else { return }
+        let webPt = point.map { webViewPoint(fromScreenPoint: $0) }
+        TVBPLogger.shared.info("VIDEO", "Inspecting page for playable video stream...")
+
+        tab.engine.extractActiveVideo(at: webPt) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                var all = result.candidates
+                all.append(contentsOf: tab.capturedMedia)
+                if self.settings.preferNativeVideoPlayer,
+                   let best = MediaStreamClassifier.pickBestNativeCandidate(from: all),
+                   let streamURL = URL(string: best.urlString) {
+                    self.launchNativeVideoPlayer(for: tab, candidate: best, streamURL: streamURL)
+                } else if result.hasVideoElement {
+                    TVBPLogger.shared.info("VIDEO", "Stream is MSE/blob-only; entering inline CSS HTML5 fullscreen")
+                    self.isInlineVideoFullscreen = true
+                    self.showTopBar = false
+                    tab.engine.enterInlineVideoFullscreen()
+                    self.showToast("Video Fullscreen (HTML5) · Bấm Menu để thoát")
+                } else {
+                    self.showToast("Không tìm thấy video đang phát trên trang này")
+                    TVBPLogger.shared.warn("VIDEO", "No video element or direct HLS/MP4 stream found")
+                }
+            }
+        }
+    }
+
+    private func launchNativeVideoPlayer(for tab: LiveBrowserTab, candidate: MediaCandidate, streamURL: URL) {
+        TVBPLogger.shared.info("VIDEO", "Launching native AVPlayer for \(candidate.kind.uppercased()): \(streamURL.absoluteString)")
+        tab.engine.pauseAllVideosForNativeHandover()
+
+        let pageURL = URL(string: candidate.pageURLString) ?? tab.engine.currentURL
+        let ua = settings.userAgentProfile.userAgentString
+        TVBPWebKitView.fetchAllCookies { [weak self] cookies in
+            Task { @MainActor in
+                guard let self else { return }
+                self.activeVideoSession = NativeVideoSession(
+                    tabID: tab.id,
+                    streamURL: streamURL,
+                    pageURL: pageURL,
+                    userAgent: ua,
+                    cookies: cookies,
+                    startTimeSeconds: candidate.currentTimeSeconds,
+                    subtitleTracks: candidate.subtitleTracks
+                )
+            }
+        }
+    }
+
+    func dismissNativeVideoPlayer(resumeAt seconds: Double?) {
+        guard let session = activeVideoSession else { return }
+        activeVideoSession = nil
+        if let tab = tabs.first(where: { $0.id == session.tabID }) {
+            tab.engine.resumePageVideoAfterNativeDismiss(at: seconds)
+            TVBPLogger.shared.info("VIDEO", "Handed playback back to webpage at \(Int(seconds ?? 0))s")
+        }
+    }
+
+    func exitInlineVideoIfNeeded() {
+        guard isInlineVideoFullscreen else { return }
+        isInlineVideoFullscreen = false
+        showTopBar = true
+        activeTab?.engine.exitInlineVideoFullscreen()
+    }
+
+    func controlInlineVideo(_ action: String) {
+        activeTab?.engine.controlInlineVideo(action: action)
+    }
+
+    // MARK: - Toast & Telemetry
+
+    func showToast(_ message: String) {
+        statusToast = message
+        toastClearTask?.cancel()
+        toastClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            self?.statusToast = nil
+        }
+    }
+
+    private func registerTelemetry() {
+        TVBPLogger.shared.setHealthProvider { [weak self] in
+            // Safe snapshot pulled synchronously on main or via lightweight cached values
+            var dict: [String: Any] = [:]
+            if Thread.isMainThread, let self {
+                dict["tabCount"] = self.tabs.count
+                dict["activeURL"] = self.activeTab?.urlString ?? ""
+                dict["activeTitle"] = self.activeTab?.title ?? "Home"
+                dict["cursorMode"] = self.cursorMode.displayName
+                dict["nativeVideoActive"] = (self.activeVideoSession != nil)
+                dict["updateAvailable"] = self.updateService.isUpdateAvailable
+                dict["latestReleaseTag"] = self.updateService.latestRelease?.tagName ?? ""
+            }
+            return dict
+        }
+    }
+}
+
+// MARK: - BrowserEngineAdapterDelegate
+
+extension BrowserStore: BrowserEngineAdapterDelegate {
+    func engine(_ engine: BrowserEngineAdapter, shouldAllowNavigationTo url: URL, isMainFrame: Bool) -> Bool {
+        guard URLResolver.isAllowedNavigationScheme(url) else {
+            TVBPLogger.shared.warn("NAV", "Blocked disallowed scheme: \(url.absoluteString)")
+            return false
+        }
+        if settings.adBlockerEnabled && adBlocker.shouldBlock(url: url, isMainFrame: isMainFrame) {
+            TVBPLogger.shared.debug("ADBLOCK", "Blocked ad subframe: \(url.host ?? url.absoluteString)")
+            return false
+        }
+        return true
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didRequestNewTabWith url: URL) {
+        TVBPLogger.shared.info("TABS", "Opening target=_blank in new tab: \(url.absoluteString)")
+        createNewTab(urlString: url.absoluteString, switchToNew: true)
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didUpdateNavigationState url: URL?, title: String?, progress: Double, isLoading: Bool, canGoBack: Bool, canGoForward: Bool) {
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
+        tab.estimatedProgress = progress
+        tab.isLoading = isLoading
+        tab.canGoBack = canGoBack
+        tab.canGoForward = canGoForward
+        if let urlStr = url?.absoluteString, !urlStr.isEmpty, urlStr != "about:blank" {
+            tab.urlString = urlStr
+            tab.isHome = false
+        }
+        if let title, !title.isEmpty {
+            tab.title = title
+        }
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didFinishLoad url: URL?, title: String?) {
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
+        tab.isLoading = false
+        tab.estimatedProgress = 1.0
+        tab.lastErrorMessage = nil
+        if let urlStr = url?.absoluteString, !urlStr.isEmpty, urlStr != "about:blank" {
+            tab.urlString = urlStr
+            let cleanTitle = (title?.isEmpty == false) ? title! : URLResolver.displayAddress(for: urlStr)
+            tab.title = cleanTitle
+            history = persistence.recordVisit(title: cleanTitle, urlString: urlStr, existing: history)
+            persistSession()
+            TVBPLogger.shared.info("NAV", "Finished load: \(urlStr) [\(cleanTitle)]")
+        }
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didFailLoad error: Error, isProvisional: Bool) {
+        let nsErr = error as NSError
+        // NSURLErrorCancelled (-999) happens routinely during redirects/new navigations.
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
+        tab.isLoading = false
+        tab.lastErrorMessage = "\(nsErr.localizedDescription) (\(nsErr.domain) \(nsErr.code))"
+        TVBPLogger.shared.error("WEBKIT", "Navigation failed (provisional=\(isProvisional)): \(nsErr.domain) code=\(nsErr.code) — \(nsErr.localizedDescription)")
+        showToast("Lỗi tải trang: \(nsErr.localizedDescription)")
+    }
+
+    func engineWebContentProcessDidTerminate(_ engine: BrowserEngineAdapter) {
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
+        TVBPLogger.shared.error("WEBKIT", "WebContent process terminated for tab \(tab.urlString); reloading automatically")
+        showToast("WebKit vừa khởi động lại tiến trình — đang tải lại trang")
+        tab.engine.reload()
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didCaptureMedia candidate: MediaCandidate) {
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
+        if !tab.capturedMedia.contains(where: { $0.urlString == candidate.urlString }) {
+            tab.capturedMedia.append(candidate)
+            if tab.capturedMedia.count > 25 {
+                tab.capturedMedia.removeFirst()
+            }
+            TVBPLogger.shared.debug("VIDEO", "Captured \(candidate.kind) stream (\(candidate.source)): \(candidate.urlString.prefix(120))")
+        }
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didRequestVideoFullscreen candidate: MediaCandidate) {
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }), tab.id == activeTabID else { return }
+        if settings.preferNativeVideoPlayer && MediaStreamClassifier.isAVPlayerDirectPlayable(candidate),
+           let url = URL(string: candidate.urlString) {
+            launchNativeVideoPlayer(for: tab, candidate: candidate, streamURL: url)
+        } else {
+            triggerFullscreenVideo(atScreenPoint: nil)
+        }
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didUpdateFocusedInput state: ActiveInputState) {
+        guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }), tab.id == activeTabID else { return }
+        activeInputState = state
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didReceiveJSLog level: LogLevel, message: String, url: String) {
+        TVBPLogger.shared.log(level: level, category: "JS", message: "\(message) (\(url.prefix(80)))")
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didRequestJSAlert message: String, completion: @escaping () -> Void) {
+        activeJSDialog = JSDialogRequest(message: message, isConfirm: false, onAlertComplete: completion, onConfirmComplete: nil)
+    }
+
+    func engine(_ engine: BrowserEngineAdapter, didRequestJSConfirm message: String, completion: @escaping (Bool) -> Void) {
+        activeJSDialog = JSDialogRequest(message: message, isConfirm: true, onAlertComplete: nil, onConfirmComplete: completion)
+    }
+}
+
+// MARK: - iPhoneRemoteDelegate
+
+extension BrowserStore: iPhoneRemoteDelegate {
+    func remoteStateSnapshot() -> [String: Any] {
+        let tabsJSON: [[String: Any]] = tabs.map { t in
+            [
+                "id": t.id.uuidString,
+                "title": t.title,
+                "urlString": t.urlString,
+                "isHome": t.isHome,
+                "isActive": t.id == activeTabID
+            ]
+        }
+        let bmJSON: [[String: Any]] = bookmarks.map { b in
+            ["id": b.id.uuidString, "title": b.title, "urlString": b.urlString]
+        }
+        return [
+            "activeTitle": activeTab?.title ?? "Home",
+            "activeURL": activeTab?.urlString ?? "",
+            "cursorMode": cursorMode.displayName,
+            "activeInput": [
+                "isFocused": activeInputState.isFocused,
+                "fieldID": activeInputState.fieldID,
+                "value": activeInputState.value,
+                "placeholder": activeInputState.placeholder,
+                "inputType": activeInputState.inputType
+            ],
+            "tabs": tabsJSON,
+            "bookmarks": bmJSON,
+            "update": updateService.remoteDictionary
+        ]
+    }
+
+    func remoteNavigate(input: String, newTab: Bool) {
+        TVBPLogger.shared.info("REMOTE", "iPhone navigate: '\(input)' newTab=\(newTab)")
+        openInput(input, inNewTab: newTab)
+    }
+
+    func remoteSubmitInput(text: String, fieldID: String?, submit: Bool) {
+        TVBPLogger.shared.info("REMOTE", "iPhone keyboard submit (\(text.count) chars, enter=\(submit))")
+        submitWebInput(text: text, fieldID: fieldID, submit: submit)
+    }
+
+    func remotePerformAction(_ action: String, payload: [String: Any]) {
+        TVBPLogger.shared.debug("REMOTE", "Action: \(action)")
+        switch action {
+        case "back": goBack()
+        case "forward": goForward()
+        case "reload": reloadOrStop()
+        case "home": goHome()
+        case "toggleBookmark": toggleBookmarkForCurrentPage()
+        case "toggleCursorMode": toggleCursorMode()
+        case "fullscreenVideo": triggerFullscreenVideo()
+        case "newTab": _ = createNewTab()
+        case "selectTab":
+            if let raw = payload["tabID"] as? String, let id = UUID(uuidString: raw) {
+                selectTab(id: id)
+            }
+        case "closeTab":
+            if let raw = payload["tabID"] as? String, let id = UUID(uuidString: raw) {
+                closeTab(id: id)
+            }
+        case "checkUpdate":
+            checkForUpdatesNow()
+        default:
+            break
+        }
+    }
+
+    func remoteTrackpadMove(dx: Double, dy: Double) {
+        if cursorMode != .cursor {
+            cursorMode = .cursor
+        }
+        moveCursor(deltaX: dx, deltaY: dy)
+    }
+
+    func remoteTrackpadScroll(dx: Double, dy: Double) {
+        scrollActivePage(dx: dx, dy: dy)
+    }
+
+    func remoteTrackpadClick() {
+        clickAtCursor()
+    }
+
+    func remoteTrackpadDoubleClick() {
+        triggerFullscreenVideo(atScreenPoint: cursorPosition)
+    }
+}

@@ -1,0 +1,129 @@
+name: Build & Release TV Browser Pro (tvOS Apple TV IPA)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-core:
+    name: Test TVBrowserCore
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift Package Unit Tests
+        run: |
+          cd Packages/TVBrowserCore
+          swift test
+
+  build-and-release-tvos:
+    name: Build Unsigned tvOS IPA & Publish GitHub Release
+    needs: test-core
+    runs-on: macos-15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Compute Version & Release Tag
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHORT_VER="${TAG#v}"
+          else
+            SHORT_VER="1.0.${GITHUB_RUN_NUMBER}"
+            TAG="v${SHORT_VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "short_version=${SHORT_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "Building TV Browser Pro ${TAG} (build ${GITHUB_RUN_NUMBER})"
+
+      - name: Stamp Info.plist Version
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.ver.outputs.short_version }}" Sources/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.ver.outputs.build_number }}" Sources/Info.plist
+
+      - name: Select Xcode
+        run: |
+          if [ -d "/Applications/Xcode_16.4.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
+          elif [ -d "/Applications/Xcode_16.3.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.3.app
+          else
+            sudo xcode-select -s /Applications/Xcode.app
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: which xcodegen || brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Archive TVBrowserPro (tvOS arm64 unsigned)
+        run: |
+          xcodebuild archive \
+            -project TVBrowserPro.xcodeproj \
+            -scheme TVBrowserPro \
+            -destination "generic/platform=tvOS" \
+            -archivePath build/TVBrowserPro.xcarchive \
+            MARKETING_VERSION="${{ steps.ver.outputs.short_version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.ver.outputs.build_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package TVBrowserPro.ipa
+        run: |
+          mkdir -p build/tvOS/Payload
+          cp -R build/TVBrowserPro.xcarchive/Products/Applications/TVBrowserPro.app build/tvOS/Payload/
+          cp Sources/AppIcon*.png build/tvOS/Payload/TVBrowserPro.app/ || true
+          cp Sources/Icon*.png build/tvOS/Payload/TVBrowserPro.app/ || true
+          cd build/tvOS && zip -r -q ../TVBrowserPro.ipa Payload && cd ../..
+          shasum -a 256 build/TVBrowserPro.ipa > build/TVBrowserPro.ipa.sha256
+          ls -lh build/TVBrowserPro.ipa
+          cat build/TVBrowserPro.ipa.sha256
+
+      - name: Upload TVBrowserPro IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TVBrowserPro-AppleTV-IPA
+          path: |
+            build/TVBrowserPro.ipa
+            build/TVBrowserPro.ipa.sha256
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Publish GitHub Release for In-App Updater
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          NOTES=$(cat <<EOF
+          ## TV Browser Pro ${TAG} (Apple TV · tvOS 17+)
+
+          - **Build:** #${{ steps.ver.outputs.build_number }} (\`${GITHUB_SHA::7}\`)
+          - **Thay đổi gần nhất:** ${COMMIT_MSG}
+          - **Cổng Log trực tiếp:** \`http://<IP-Apple-TV>:8090/\`
+          - **iPhone Companion Remote:** \`http://<IP-Apple-TV>:8080/\`
+
+          ### Cài đặt / Cập nhật
+          Tải tệp \`TVBrowserPro.ipa\` bên dưới và cài (hoặc cài đè) lên Apple TV bằng **Sideloadly**, **AltStore**, hoặc **Xcode**. Mọi Bookmarks, Tabs và Cookies sẽ được giữ nguyên.
+          EOF
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" build/TVBrowserPro.ipa build/TVBrowserPro.ipa.sha256 --clobber
+            gh release edit "${TAG}" --title "TV Browser Pro ${TAG}" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" build/TVBrowserPro.ipa build/TVBrowserPro.ipa.sha256 \
+              --title "TV Browser Pro ${TAG}" \
+              --notes "${NOTES}" \
+              --latest
+          fi
