@@ -47,10 +47,20 @@ public enum MediaStreamClassifier {
             return false
         }
         let kind = candidate.kind == "unknown" ? classifyKind(urlString: candidate.urlString) : candidate.kind
-        return kind == "hls" || kind == "mp4"
+        if kind == "hls" || kind == "mp4" {
+            return true
+        }
+        // Active HTML5 <video> streams on WebKit/tvOS (e.g. embed1.streamc.xyz/<base64-token>)
+        // frequently omit .m3u8/.mp4 extensions while playing directly via AVFoundation.
+        let isDirectVideoSource = (candidate.source == "dom" || candidate.source == "iframe-dom" || candidate.source == "fullscreen")
+        if isDirectVideoSource && kind != "blob" && kind != "dash" && kind != "webm" {
+            return true
+        }
+        return false
     }
 
-    /// Selects the highest-priority stream suitable for native AVPlayer playback (HLS > MP4, longer duration preferred).
+    /// Selects the highest-priority stream suitable for native AVPlayer playback,
+    /// strongly preferring active long-form video / explicit fullscreen targets over short pre-roll ads.
     public static func pickBestNativeCandidate(from candidates: [MediaCandidate]) -> MediaCandidate? {
         let playable = candidates.filter { isAVPlayerDirectPlayable($0) }
         return playable.max { lhs, rhs in
@@ -61,12 +71,38 @@ public enum MediaStreamClassifier {
     private static func score(_ c: MediaCandidate) -> Int {
         let kind = c.kind == "unknown" ? classifyKind(urlString: c.urlString) : c.kind
         var total = 0
-        if kind == "hls" { total += 100 }
-        if kind == "mp4" { total += 80 }
-        if c.source == "dom" { total += 25 }
-        if c.durationSeconds >= 30 { total += 40 }
-        if c.durationSeconds > 0 && c.durationSeconds < 15 { total -= 35 }
-        if !c.subtitleTracks.isEmpty { total += 15 }
+        if kind == "hls" {
+            total += 100
+        } else if kind == "mp4" {
+            total += 80
+        } else {
+            // Extensionless active <video> stream (often tokenized HLS manifest on streaming embeds)
+            total += 90
+        }
+
+        if c.source == "fullscreen" {
+            total += 220
+        } else if c.source == "dom" || c.source == "iframe-dom" {
+            total += 40
+        }
+
+        if c.durationSeconds >= 300 {
+            total += 260
+        } else if c.durationSeconds >= 60 {
+            total += 120
+        } else if c.durationSeconds >= 45 {
+            total += 40
+        } else if c.durationSeconds > 0 {
+            // Short 1s-45s clips are almost always pre-roll / mid-roll ads
+            total -= 220
+        }
+
+        if c.currentTimeSeconds >= 5 {
+            total += 50
+        }
+        if !c.subtitleTracks.isEmpty {
+            total += 15
+        }
         return total
     }
 }

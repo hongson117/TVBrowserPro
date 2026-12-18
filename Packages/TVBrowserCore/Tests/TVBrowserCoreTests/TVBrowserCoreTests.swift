@@ -203,6 +203,36 @@ final class TVBrowserCoreTests: XCTestCase {
         ]
         let best = MediaStreamClassifier.pickBestNativeCandidate(from: candidates)
         XCTAssertEqual(best?.urlString, "https://cdn.example.com/movie/master.m3u8")
+
+        // Regression test for NguonC / streamc.xyz: extensionless real movie stream must beat short pre-roll ad .mp4
+        let preRollAd = MediaCandidate(
+            urlString: "https://raw.githubusercontent.com/example/ad/output.mp4",
+            pageURLString: "https://embed1.streamc.xyz/embed.php?hash=test",
+            kind: "mp4",
+            source: "dom",
+            durationSeconds: 18,
+            currentTimeSeconds: 0
+        )
+        let extensionlessMovie = MediaCandidate(
+            urlString: "https://embed1.streamc.xyz/eyJ0IjoiZXlKMGVYQWlPaUp3YkdGNWJHbHpkQ0lzSW1GMVpDSTZJbWgwZEhCek9pOHZaVzFpWldReA",
+            pageURLString: "https://embed1.streamc.xyz/embed.php?hash=test",
+            kind: "unknown",
+            source: "iframe-dom",
+            durationSeconds: 7800,
+            currentTimeSeconds: 35
+        )
+        XCTAssertTrue(MediaStreamClassifier.isAVPlayerDirectPlayable(extensionlessMovie))
+        let pickedMovie = MediaStreamClassifier.pickBestNativeCandidate(from: [preRollAd, extensionlessMovie])
+        XCTAssertEqual(pickedMovie?.urlString, extensionlessMovie.urlString)
+
+        // Extensionless network-only URL (not from active <video> DOM) stays excluded to avoid false positives
+        let randomFetch = MediaCandidate(
+            urlString: "https://api.example.com/v1/config",
+            kind: "unknown",
+            source: "fetch",
+            durationSeconds: 0
+        )
+        XCTAssertFalse(MediaStreamClassifier.isAVPlayerDirectPlayable(randomFetch))
     }
 
     func testGitHubReleaseUpdaterComparisonAndParsing() {

@@ -721,8 +721,8 @@ final class BrowserStore: ObservableObject {
                    let best = MediaStreamClassifier.pickBestNativeCandidate(from: all),
                    let streamURL = URL(string: best.urlString) {
                     self.launchNativeVideoPlayer(for: tab, candidate: best, streamURL: streamURL)
-                } else if result.hasVideoElement {
-                    TVBPLogger.shared.info("VIDEO", "Stream is MSE/blob-only; entering inline CSS HTML5 fullscreen")
+                } else if result.hasVideoElement || !tab.capturedMedia.isEmpty {
+                    TVBPLogger.shared.info("VIDEO", "Stream is MSE/iframe-only; entering inline CSS HTML5 fullscreen")
                     self.isInlineVideoFullscreen = true
                     self.showTopBar = false
                     tab.engine.enterInlineVideoFullscreen()
@@ -736,7 +736,7 @@ final class BrowserStore: ObservableObject {
     }
 
     private func launchNativeVideoPlayer(for tab: LiveBrowserTab, candidate: MediaCandidate, streamURL: URL) {
-        TVBPLogger.shared.info("VIDEO", "Launching native AVPlayer for \(candidate.kind.uppercased()): \(streamURL.absoluteString)")
+        TVBPLogger.shared.info("VIDEO", "Launching native AVPlayer for \(candidate.kind.uppercased()) (dur=\(Int(candidate.durationSeconds))s, pos=\(Int(candidate.currentTimeSeconds))s, src=\(candidate.source)): \(streamURL.absoluteString.prefix(140))")
         tab.engine.pauseAllVideosForNativeHandover()
 
         let pageURL = URL(string: candidate.pageURLString) ?? tab.engine.currentURL
@@ -768,6 +768,22 @@ final class BrowserStore: ObservableObject {
             tab.engine.resumePageVideoAfterNativeDismiss(at: seconds)
             TVBPLogger.shared.info("VIDEO", "Handed playback back to webpage at \(Int(seconds ?? 0))s (restoring cursor & focus)")
         }
+        syncTelemetrySnapshot()
+    }
+
+    func fallbackFromNativeToInlineVideo() {
+        guard let session = activeVideoSession else { return }
+        activeVideoSession = nil
+        activeOverlay = .none
+        isToolbarFocused = false
+        isInlineVideoFullscreen = true
+        showTopBar = false
+        focusRecoveryToken &+= 1
+        if let tab = tabs.first(where: { $0.id == session.tabID }) {
+            tab.engine.resumePageVideoAfterNativeDismiss(at: nil)
+            tab.engine.enterInlineVideoFullscreen()
+        }
+        showToast("Video Fullscreen (HTML5) · Bấm Menu để thoát")
         syncTelemetrySnapshot()
     }
 
@@ -925,13 +941,23 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
 
     func engine(_ engine: BrowserEngineAdapter, didCaptureMedia candidate: MediaCandidate) {
         guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
+        let existing = tab.capturedMedia.first(where: { $0.urlString == candidate.urlString })
+        let merged = MediaCandidate(
+            urlString: candidate.urlString,
+            pageURLString: candidate.pageURLString.isEmpty ? (existing?.pageURLString ?? "") : candidate.pageURLString,
+            kind: candidate.kind,
+            source: candidate.source,
+            durationSeconds: candidate.durationSeconds > 0 ? candidate.durationSeconds : (existing?.durationSeconds ?? 0),
+            currentTimeSeconds: candidate.currentTimeSeconds > 0 ? candidate.currentTimeSeconds : (existing?.currentTimeSeconds ?? 0),
+            subtitleTracks: candidate.subtitleTracks.isEmpty ? (existing?.subtitleTracks ?? []) : candidate.subtitleTracks
+        )
         tab.capturedMedia.removeAll(where: { $0.urlString == candidate.urlString })
-        tab.capturedMedia.append(candidate)
+        tab.capturedMedia.append(merged)
         if tab.capturedMedia.count > 25 {
             tab.capturedMedia.removeFirst()
         }
         tab.hasPlayableVideo = tab.capturedMedia.contains(where: { MediaStreamClassifier.isAVPlayerDirectPlayable($0) })
-        TVBPLogger.shared.debug("VIDEO", "Captured \(candidate.kind) stream (\(candidate.source)): \(candidate.urlString.prefix(120))")
+        TVBPLogger.shared.debug("VIDEO", "Captured \(merged.kind) stream (\(merged.source), dur=\(Int(merged.durationSeconds))s): \(merged.urlString.prefix(120))")
     }
 
     func engine(_ engine: BrowserEngineAdapter, didRequestVideoFullscreen candidate: MediaCandidate) {

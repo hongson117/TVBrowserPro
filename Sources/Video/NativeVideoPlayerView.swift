@@ -10,6 +10,7 @@ import UIKit
 struct NativeVideoPlayerView: View {
     let session: NativeVideoSession
     let onDismiss: (Double?) -> Void
+    let onFallbackToInlineFullscreen: () -> Void
 
     @State private var currentSubtitle: String = ""
     @State private var playbackError: String?
@@ -24,7 +25,8 @@ struct NativeVideoPlayerView: View {
                 onError: { err in
                     playbackError = err
                 },
-                onDismiss: onDismiss
+                onDismiss: onDismiss,
+                onFallbackToInlineFullscreen: onFallbackToInlineFullscreen
             )
             .ignoresSafeArea()
 
@@ -77,9 +79,16 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
     let onSubtitleUpdate: (String) -> Void
     let onError: (String) -> Void
     let onDismiss: (Double?) -> Void
+    let onFallbackToInlineFullscreen: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(session: session, onSubtitleUpdate: onSubtitleUpdate, onError: onError, onDismiss: onDismiss)
+        Coordinator(
+            session: session,
+            onSubtitleUpdate: onSubtitleUpdate,
+            onError: onError,
+            onDismiss: onDismiss,
+            onFallbackToInlineFullscreen: onFallbackToInlineFullscreen
+        )
     }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
@@ -88,23 +97,7 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
             coordinator?.dismissWithCurrentTime()
         }
 
-        var headers: [String: String] = ["User-Agent": session.userAgent]
-        if let pageURL = session.pageURL {
-            headers["Referer"] = pageURL.absoluteString
-            if let scheme = pageURL.scheme, let host = pageURL.host {
-                headers["Origin"] = "\(scheme)://\(host)"
-            }
-        }
-
-        var options: [String: Any] = [
-            "AVURLAssetHTTPHeaderFieldsKey": headers
-        ]
-        if !session.cookies.isEmpty {
-            options[AVURLAssetHTTPCookiesKey] = session.cookies
-        }
-
-        let asset = AVURLAsset(url: session.streamURL, options: options)
-        let item = AVPlayerItem(asset: asset)
+        let item = context.coordinator.makePlayerItem(overrideHLSMIME: false)
         let player = AVPlayer(playerItem: item)
         controller.player = player
         controller.showsPlaybackControls = true
@@ -132,29 +125,72 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
         private let onSubtitleUpdate: (String) -> Void
         private let onError: (String) -> Void
         private let onDismiss: (Double?) -> Void
+        private let onFallbackToInlineFullscreen: () -> Void
 
         private weak var player: AVPlayer?
         private var statusObserver: NSKeyValueObservation?
         private var timeObserverToken: Any?
         private var subtitleCues: [SubtitleCue] = []
         private var dismissed = false
+        private var retriedWithHLSMIME = false
 
         init(
             session: NativeVideoSession,
             onSubtitleUpdate: @escaping (String) -> Void,
             onError: @escaping (String) -> Void,
-            onDismiss: @escaping (Double?) -> Void
+            onDismiss: @escaping (Double?) -> Void,
+            onFallbackToInlineFullscreen: @escaping () -> Void
         ) {
             self.session = session
             self.onSubtitleUpdate = onSubtitleUpdate
             self.onError = onError
             self.onDismiss = onDismiss
+            self.onFallbackToInlineFullscreen = onFallbackToInlineFullscreen
+        }
+
+        func makePlayerItem(overrideHLSMIME: Bool) -> AVPlayerItem {
+            var headers: [String: String] = ["User-Agent": session.userAgent]
+            if let pageURL = session.pageURL {
+                headers["Referer"] = pageURL.absoluteString
+                if let scheme = pageURL.scheme, let host = pageURL.host {
+                    headers["Origin"] = "\(scheme)://\(host)"
+                }
+            }
+
+            var options: [String: Any] = [
+                "AVURLAssetHTTPHeaderFieldsKey": headers
+            ]
+            if !session.cookies.isEmpty {
+                options[AVURLAssetHTTPCookiesKey] = session.cookies
+            }
+            if overrideHLSMIME {
+                options["AVURLAssetOverrideMIMETypeKey"] = "application/vnd.apple.mpegurl"
+            }
+
+            let asset = AVURLAsset(url: session.streamURL, options: options)
+            return AVPlayerItem(asset: asset)
+        }
+
+        private var isExtensionlessStream: Bool {
+            let lower = session.streamURL.absoluteString.lowercased()
+            return !lower.contains(".m3u8") && !lower.contains(".mp4") && !lower.contains(".m4v") && !lower.contains(".mov")
         }
 
         func attach(player: AVPlayer, item: AVPlayerItem) {
             self.player = player
             loadSubtitlesIfPresent()
+            observeItem(item)
 
+            let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+            timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+                guard let self, !self.subtitleCues.isEmpty else { return }
+                let text = WebVTTParser.activeText(at: time.seconds, in: self.subtitleCues) ?? ""
+                self.onSubtitleUpdate(text)
+            }
+        }
+
+        private func observeItem(_ item: AVPlayerItem) {
+            statusObserver?.invalidate()
             statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
                 guard let self else { return }
                 switch observedItem.status {
@@ -165,20 +201,31 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
                     let logSummary = observedItem.errorLog()?.events.last.map {
                         "HTTP \($0.errorStatusCode) \($0.errorComment ?? "")"
                     } ?? ""
-                    TVBPLogger.shared.error("VIDEO", "AVPlayer failed: \(msg) \(logSummary)")
+
                     DispatchQueue.main.async {
-                        self.onError("\(msg) \(logSummary)".trimmingCharacters(in: .whitespaces))
+                        guard !self.dismissed else { return }
+                        if !self.retriedWithHLSMIME && self.isExtensionlessStream, let player = self.player {
+                            self.retriedWithHLSMIME = true
+                            TVBPLogger.shared.warn("VIDEO", "Extensionless stream failed (\(msg)); retrying AVPlayer with HLS MIME override...")
+                            let retryItem = self.makePlayerItem(overrideHLSMIME: true)
+                            self.observeItem(retryItem)
+                            player.replaceCurrentItem(with: retryItem)
+                            if self.session.startTimeSeconds > 1.0 {
+                                player.seek(to: CMTime(seconds: self.session.startTimeSeconds, preferredTimescale: 600))
+                            }
+                            player.play()
+                            return
+                        }
+
+                        TVBPLogger.shared.warn("VIDEO", "AVPlayer failed (\(msg) \(logSummary)); falling back seamlessly to inline HTML5 fullscreen")
+                        self.dismissed = true
+                        self.player?.pause()
+                        self.cleanup()
+                        self.onFallbackToInlineFullscreen()
                     }
                 default:
                     break
                 }
-            }
-
-            let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-            timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-                guard let self, !self.subtitleCues.isEmpty else { return }
-                let text = WebVTTParser.activeText(at: time.seconds, in: self.subtitleCues) ?? ""
-                self.onSubtitleUpdate(text)
             }
         }
 

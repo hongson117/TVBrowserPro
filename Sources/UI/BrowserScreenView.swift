@@ -68,9 +68,15 @@ struct BrowserScreenView: View {
         .fullScreenCover(item: $store.activeVideoSession, onDismiss: {
             store.dismissNativeVideoPlayer(resumeAt: nil)
         }) { videoSession in
-            NativeVideoPlayerView(session: videoSession) { resumeSeconds in
-                store.dismissNativeVideoPlayer(resumeAt: resumeSeconds)
-            }
+            NativeVideoPlayerView(
+                session: videoSession,
+                onDismiss: { resumeSeconds in
+                    store.dismissNativeVideoPlayer(resumeAt: resumeSeconds)
+                },
+                onFallbackToInlineFullscreen: {
+                    store.fallbackFromNativeToInlineVideo()
+                }
+            )
         }
     }
 
