@@ -279,10 +279,11 @@ final class TVBPWebSurfaceViewController: UIViewController {
             guard let self, self.isInputActive, let store = self.store else { return }
 
             if self.heldArrowDirection != .zero {
-                let speed = (store.cursorMode == .scroll) ? 18.0 : 12.0
-                let dx = Double(self.heldArrowDirection.dx) * speed
-                let dy = Double(self.heldArrowDirection.dy) * speed
+                let dir = self.heldArrowDirection
                 Task { @MainActor in
+                    let speed = (store.cursorMode == .scroll) ? 18.0 : 12.0
+                    let dx = Double(dir.dx) * speed
+                    let dy = Double(dir.dy) * speed
                     if store.cursorMode == .scroll {
                         store.scrollActivePage(dx: dx * 1.4, dy: dy * 1.4)
                     } else {

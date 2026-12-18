@@ -102,6 +102,7 @@ final class BrowserStore: ObservableObject {
     var viewportSize: CGSize = CGSize(width: 1920, height: 1080)
 
     private let persistence: PersistenceStore
+    private let telemetryCache = TelemetrySnapshotCache()
     private var adBlocker = AdBlockEngine()
     private var toastClearTask: Task<Void, Never>?
 
@@ -197,6 +198,7 @@ final class BrowserStore: ObservableObject {
     func persistSession() {
         let snap = SessionSnapshot(tabs: tabs.map(\.record), activeTabID: activeTabID)
         persistence.saveSession(snap)
+        syncTelemetrySnapshot()
     }
 
     @discardableResult
@@ -434,6 +436,7 @@ final class BrowserStore: ObservableObject {
     func toggleCursorMode() {
         cursorMode = (cursorMode == .cursor) ? .scroll : .cursor
         showToast(cursorMode == .cursor ? "Con trỏ chuột (Cursor Mode)" : "Cuộn trang (Scroll Mode)")
+        syncTelemetrySnapshot()
     }
 
     func moveCursor(deltaX: Double, deltaY: Double) {
@@ -590,23 +593,45 @@ final class BrowserStore: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.statusToast = nil
         }
+        syncTelemetrySnapshot()
+    }
+
+    private func syncTelemetrySnapshot() {
+        telemetryCache.update([
+            "tabCount": tabs.count,
+            "activeURL": activeTab?.urlString ?? "",
+            "activeTitle": activeTab?.title ?? "Home",
+            "cursorMode": cursorMode.displayName,
+            "nativeVideoActive": (activeVideoSession != nil),
+            "updateAvailable": updateService.isUpdateAvailable,
+            "latestReleaseTag": updateService.latestRelease?.tagName ?? ""
+        ])
     }
 
     private func registerTelemetry() {
-        TVBPLogger.shared.setHealthProvider { [weak self] in
-            // Safe snapshot pulled synchronously on main or via lightweight cached values
-            var dict: [String: Any] = [:]
-            if Thread.isMainThread, let self {
-                dict["tabCount"] = self.tabs.count
-                dict["activeURL"] = self.activeTab?.urlString ?? ""
-                dict["activeTitle"] = self.activeTab?.title ?? "Home"
-                dict["cursorMode"] = self.cursorMode.displayName
-                dict["nativeVideoActive"] = (self.activeVideoSession != nil)
-                dict["updateAvailable"] = self.updateService.isUpdateAvailable
-                dict["latestReleaseTag"] = self.updateService.latestRelease?.tagName ?? ""
-            }
-            return dict
+        syncTelemetrySnapshot()
+        let cache = telemetryCache
+        TVBPLogger.shared.setHealthProvider {
+            cache.snapshot()
         }
+    }
+}
+
+private final class TelemetrySnapshotCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    func update(_ next: [String: Any]) {
+        lock.lock()
+        values = next
+        lock.unlock()
+    }
+
+    func snapshot() -> [String: Any] {
+        lock.lock()
+        let copy = values
+        lock.unlock()
+        return copy
     }
 }
 

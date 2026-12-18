@@ -83,7 +83,7 @@ didRequestJavaScriptPrompt:(NSString *)prompt
                documentEndScripts:(NSArray<NSString *> *)documentEndScripts
                   messageChannels:(NSArray<NSString *> *)messageChannels;
 
-- (void)loadURLRequest:(NSURLRequest *)request;
+- (void)loadURLRequest:(NSURLRequest *)request NS_SWIFT_NAME(loadURLRequest(_:));
 - (void)loadHTMLString:(NSString *)html baseURL:(nullable NSURL *)baseURL;
 - (void)reloadPage;
 - (void)stopLoadingPage;
@@ -93,7 +93,8 @@ didRequestJavaScriptPrompt:(NSString *)prompt
 
 /// Always asynchronous; never spins nested run loops on tvOS.
 - (void)evaluateJavaScript:(NSString *)script
-                completion:(nullable void (^)(id _Nullable result, NSError * _Nullable error))completion;
+                completion:(nullable void (^)(id _Nullable result, NSError * _Nullable error))completion
+    NS_SWIFT_DISABLE_ASYNC;
 
 - (void)teardown;
 
