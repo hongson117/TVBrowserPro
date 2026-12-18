@@ -8,7 +8,8 @@
 
 param(
     [string]$Repo = "hongson117/TVBrowserPro",
-    [string]$OutDir = "."
+    [string]$OutDir = ".\build",
+    [string]$OneDriveAppleTVDir = "$env:OneDrive\Apple tv"
 )
 
 $api = "https://api.github.com/repos/$Repo/releases/latest"
@@ -26,3 +27,9 @@ $dest = Join-Path $OutDir $ipaAsset.name
 Write-Host "==> Downloading $($rel.tag_name): $($ipaAsset.name) ($([math]::Round($ipaAsset.size / 1MB, 2)) MB)..." -ForegroundColor Green
 Invoke-WebRequest -Uri $ipaAsset.browser_download_url -OutFile $dest
 Write-Host "==> Saved to: $dest" -ForegroundColor Green
+
+if ($OneDriveAppleTVDir -and (Test-Path $OneDriveAppleTVDir)) {
+    $odDest = Join-Path $OneDriveAppleTVDir $ipaAsset.name
+    Copy-Item -Path $dest -Destination $odDest -Force
+    Write-Host "==> Mirrored to OneDrive: $odDest" -ForegroundColor Cyan
+}
