@@ -37,7 +37,9 @@ public struct CursorStepResult: Equatable, Sendable {
 }
 
 public enum CursorPhysics {
-    /// Applies smooth non-linear pointer acceleration suitable for Siri Remote touchpad and iPhone trackpad.
+    /// Applies precision-first pointer acceleration suitable for Siri Remote touchpad and iPhone trackpad.
+    /// Slow thumb adjustments are gently damped (< 1x) so small video/player buttons are easy to hit,
+    /// while faster swipes use a mild capped acceleration (max 1.85x) to cross 1920px cleanly.
     public static func applyMove(
         current: CursorPoint,
         deltaX: Double,
@@ -45,19 +47,66 @@ public enum CursorPhysics {
         sensitivity: Double,
         viewport: CursorViewport,
         edgeMargin: Double = 110.0,
-        maxAutoScrollSpeed: Double = 36.0
+        maxAutoScrollSpeed: Double = 28.0
     ) -> CursorStepResult {
         guard deltaX.isFinite, deltaY.isFinite, sensitivity.isFinite else {
             return CursorStepResult(position: current, autoScrollDeltaX: 0, autoScrollDeltaY: 0)
         }
 
-        let clampedSensitivity = min(max(sensitivity, 0.4), 2.5)
+        let clampedSensitivity = min(max(sensitivity, 0.3), 2.0)
         let speed = hypot(deltaX, deltaY)
-        // Responsive curve: slow thumb movements remain precise on buttons, quick swipes cross 1920px cleanly.
-        let accel = 1.0 + min(speed / 18.0, 2.4)
+        let accel: Double
+        if speed <= 10.0 {
+            accel = 0.65 + (speed / 10.0) * 0.35
+        } else {
+            accel = 1.0 + min((speed - 10.0) / 45.0, 0.85)
+        }
         let scaledDX = deltaX * clampedSensitivity * accel
         let scaledDY = deltaY * clampedSensitivity * accel
 
+        return clampAndEdgeScroll(
+            current: current,
+            scaledDX: scaledDX,
+            scaledDY: scaledDY,
+            viewport: viewport,
+            edgeMargin: edgeMargin,
+            maxAutoScrollSpeed: maxAutoScrollSpeed
+        )
+    }
+
+    /// Applies an exact linear pixel step (without acceleration blowup) for D-Pad arrow clicks and smooth holds.
+    public static func applyLinearStep(
+        current: CursorPoint,
+        deltaX: Double,
+        deltaY: Double,
+        sensitivity: Double,
+        viewport: CursorViewport,
+        edgeMargin: Double = 110.0,
+        maxAutoScrollSpeed: Double = 28.0
+    ) -> CursorStepResult {
+        guard deltaX.isFinite, deltaY.isFinite, sensitivity.isFinite else {
+            return CursorStepResult(position: current, autoScrollDeltaX: 0, autoScrollDeltaY: 0)
+        }
+
+        let clampedSensitivity = min(max(sensitivity, 0.3), 2.0)
+        return clampAndEdgeScroll(
+            current: current,
+            scaledDX: deltaX * clampedSensitivity,
+            scaledDY: deltaY * clampedSensitivity,
+            viewport: viewport,
+            edgeMargin: edgeMargin,
+            maxAutoScrollSpeed: maxAutoScrollSpeed
+        )
+    }
+
+    private static func clampAndEdgeScroll(
+        current: CursorPoint,
+        scaledDX: Double,
+        scaledDY: Double,
+        viewport: CursorViewport,
+        edgeMargin: Double,
+        maxAutoScrollSpeed: Double
+    ) -> CursorStepResult {
         let minY = min(viewport.topInset, viewport.height - 1)
         let maxY = max(minY, viewport.height - viewport.bottomInset - 1)
         let maxX = max(0, viewport.width - 1)

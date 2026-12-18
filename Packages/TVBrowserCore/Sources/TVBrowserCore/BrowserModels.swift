@@ -195,7 +195,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         self.adBlockWhitelistedHosts = adBlockWhitelistedHosts
         self.preferNativeVideoPlayer = preferNativeVideoPlayer
         self.pageZoomPercent = min(max(pageZoomPercent, 75), 150)
-        self.cursorSensitivity = min(max(cursorSensitivity, 0.4), 2.5)
+        self.cursorSensitivity = min(max(cursorSensitivity, 0.3), 2.0)
         self.remoteServerEnabled = remoteServerEnabled
         self.diagnosticLogServerEnabled = diagnosticLogServerEnabled
     }
@@ -216,7 +216,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         let zoom = try c.decodeIfPresent(Int.self, forKey: .pageZoomPercent) ?? 100
         self.pageZoomPercent = min(max(zoom, 75), 150)
         let sens = try c.decodeIfPresent(Double.self, forKey: .cursorSensitivity) ?? 1.0
-        self.cursorSensitivity = min(max(sens, 0.4), 2.5)
+        self.cursorSensitivity = min(max(sens, 0.3), 2.0)
         self.remoteServerEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteServerEnabled) ?? true
         self.diagnosticLogServerEnabled = try c.decodeIfPresent(Bool.self, forKey: .diagnosticLogServerEnabled) ?? true
     }

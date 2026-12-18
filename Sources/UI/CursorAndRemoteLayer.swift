@@ -39,6 +39,9 @@ final class TVBPWebSurfaceViewController: UIViewController {
     private weak var mountedWebView: UIView?
     private var lastPanTranslation: CGPoint = .zero
     private var panDragUnlocked: Bool = false
+    private var smoothedPanDX: Double = 0
+    private var smoothedPanDY: Double = 0
+    private var isSelectPressed: Bool = false
     private var heldDirection: SpatialDirection?
     private var holdTickCount: Int = 0
     private var inputDisplayTimer: Timer?
@@ -143,29 +146,41 @@ final class TVBPWebSurfaceViewController: UIViewController {
 
     @objc private func handleTouchpadPan(_ gesture: UIPanGestureRecognizer) {
         guard isInputActive, let store else { return }
+        if isSelectPressed {
+            // Freeze pointer while thumb physically presses down on the Siri Remote clickpad (prevents click drift).
+            lastPanTranslation = gesture.translation(in: view)
+            return
+        }
         let translation = gesture.translation(in: view)
         switch gesture.state {
         case .began:
             lastPanTranslation = translation
             panDragUnlocked = false
+            smoothedPanDX = 0
+            smoothedPanDY = 0
         case .changed:
-            // Deadzone prevents resting thumb before Select/D-pad click from nudging cursor off target.
+            // Larger deadzone prevents resting thumb before Select/D-pad click from nudging cursor off tiny buttons.
             if !panDragUnlocked {
-                if hypot(translation.x, translation.y) < 14.0 {
+                if hypot(translation.x, translation.y) < 22.0 {
                     return
                 }
                 panDragUnlocked = true
                 lastPanTranslation = translation
                 return
             }
-            let rawDX = Double(translation.x - lastPanTranslation.x)
-            let rawDY = Double(translation.y - lastPanTranslation.y)
-            guard hypot(rawDX, rawDY) >= 1.5 else { return }
+            let rawDX = min(max(Double(translation.x - lastPanTranslation.x), -75.0), 75.0)
+            let rawDY = min(max(Double(translation.y - lastPanTranslation.y), -75.0), 75.0)
+            guard hypot(rawDX, rawDY) >= 1.2 else { return }
             lastPanTranslation = translation
-            store.moveCursor(deltaX: rawDX * 2.4, deltaY: rawDY * 2.4, clearHighlight: true)
+            // Exponential smoothing + 0.55 base scale (tvOS translation is already in 1920x1080 screen points).
+            smoothedPanDX = smoothedPanDX * 0.45 + rawDX * 0.55
+            smoothedPanDY = smoothedPanDY * 0.45 + rawDY * 0.55
+            store.moveCursor(deltaX: smoothedPanDX * 0.55, deltaY: smoothedPanDY * 0.55, clearHighlight: true)
         default:
             lastPanTranslation = .zero
             panDragUnlocked = false
+            smoothedPanDX = 0
+            smoothedPanDY = 0
         }
     }
 
@@ -236,6 +251,7 @@ final class TVBPWebSurfaceViewController: UIViewController {
                 }
                 handled = true
             case .select:
+                isSelectPressed = true
                 handled = true
             default:
                 break
@@ -260,6 +276,7 @@ final class TVBPWebSurfaceViewController: UIViewController {
                 holdTickCount = 0
                 handled = true
             case .select:
+                isSelectPressed = false
                 // Always click the active webpage target; never toggle away or jump to toolbar.
                 if store.cursorMode == .scroll {
                     store.setCursorMode(.smart)
@@ -278,6 +295,7 @@ final class TVBPWebSurfaceViewController: UIViewController {
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        isSelectPressed = false
         heldDirection = nil
         holdTickCount = 0
         super.pressesCancelled(presses, with: event)
@@ -311,10 +329,10 @@ final class TVBPWebSurfaceViewController: UIViewController {
 
                 if let dir = self.heldDirection {
                     self.holdTickCount += 1
-                    // Small initial delay (~0.25s) so single D-pad taps do clean Smart D-Pad hops;
-                    // holding the arrow button scrolls/sweeps continuously.
-                    if self.holdTickCount > 15 {
-                        store.stepDirection(dir, continuous: true)
+                    // Smooth 2-stage ramp: gentle 5.5 px/frame for precise button aiming, then 13 px/frame cruise.
+                    if self.holdTickCount > 12 {
+                        let speed = self.holdTickCount < 36 ? 5.5 : 13.0
+                        store.stepDirection(dir, continuous: true, linearSpeed: speed)
                     }
                 } else {
                     self.holdTickCount = 0
@@ -324,11 +342,11 @@ final class TVBPWebSurfaceViewController: UIViewController {
                     let lx = Double(pad.leftThumbstick.xAxis.value)
                     let ly = Double(-pad.leftThumbstick.yAxis.value)
                     if abs(lx) > 0.14 || abs(ly) > 0.14 {
-                        store.moveCursor(deltaX: lx * 18.0, deltaY: ly * 18.0, clearHighlight: true)
+                        store.moveCursor(deltaX: lx * 11.0, deltaY: ly * 11.0, clearHighlight: true)
                     }
                     let ry = Double(-pad.rightThumbstick.yAxis.value)
                     if abs(ry) > 0.18 {
-                        store.scrollActivePage(dx: 0, dy: ry * 26.0)
+                        store.scrollActivePage(dx: 0, dy: ry * 20.0)
                     }
                 }
             }
@@ -343,6 +361,7 @@ struct CursorOverlayView: View {
     let mode: CursorMode
     let hoverKind: CursorHoverKind
     let clickPulse: Int
+    let hasPlayableVideo: Bool
 
     @State private var rippleScale: CGFloat = 0.5
     @State private var rippleOpacity: Double = 0.0
@@ -427,9 +446,12 @@ struct CursorOverlayView: View {
     }
 
     private var modeHint: String {
+        if hasPlayableVideo {
+            return "Video sẵn sàng · Giữ Play/Pause: Phóng lớn · Mũi tên/Vuốt nhẹ: Di chuột · Select: Nhấn"
+        }
         switch mode {
-        case .smart: return "Smart D-Pad · Mũi tên: Chọn nút/Cuộn · Select: Nhấn · Play/Pause: Thanh công cụ"
-        case .cursor: return "Chuột tự do · Vuốt/Mũi tên: Di chuyển · Select: Nhấn · Play/Pause: Thanh công cụ"
+        case .smart: return "Smart D-Pad · Mũi tên: Chọn nút/Di chậm · Select: Nhấn · Play/Pause: Thanh công cụ"
+        case .cursor: return "Chuột tự do · Mũi tên/Vuốt nhẹ: Di chính xác · Select: Nhấn · Play/Pause: Thanh công cụ"
         case .scroll: return "Cuộn trang · Mũi tên: Cuộn · Select/Menu: Quay lại chọn nút"
         }
     }

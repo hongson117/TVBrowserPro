@@ -146,11 +146,27 @@ enum TVBPInjectedScripts {
             }, 160);
         }
 
-        // Cross-origin iframe click & video extraction receiver (allows clicking Play inside embed14.streamc.xyz etc.)
+        // Cross-origin iframe click, hover, video extraction & pause/resume receiver (e.g. embed*.streamc.xyz)
         window.addEventListener('message', function(ev) {
             var d = ev && ev.data;
             if (!d || typeof d !== 'object') return;
-            if (d.__tvbpBridge === 'click') {
+            if (d.__tvbpBridge === 'hover') {
+                var hx = Number(d.x) || 0;
+                var hy = Number(d.y) || 0;
+                var hEl = document.elementFromPoint(hx, hy);
+                if (hEl && hEl.tagName === 'IFRAME' && hEl.contentWindow) {
+                    var hnr = hEl.getBoundingClientRect();
+                    try { hEl.contentWindow.postMessage({ __tvbpBridge: 'hover', x: hx - hnr.left, y: hy - hnr.top }, '*'); } catch (e) {}
+                    return;
+                }
+                if (hEl) {
+                    ['pointermove', 'mousemove'].forEach(function(tp) {
+                        try {
+                            hEl.dispatchEvent(new MouseEvent(tp, { view: window, bubbles: true, cancelable: true, clientX: hx, clientY: hy }));
+                        } catch (e) {}
+                    });
+                }
+            } else if (d.__tvbpBridge === 'click') {
                 var lx = Number(d.x) || 0;
                 var ly = Number(d.y) || 0;
                 var targetEl = document.elementFromPoint(lx, ly);
@@ -160,6 +176,11 @@ enum TVBPInjectedScripts {
                     return;
                 }
                 if (targetEl) {
+                    var fsHit = targetEl.closest && targetEl.closest('.vjs-fullscreen-control, .jw-icon-fullscreen, .art-icon-fullscreen, .plyr__control[data-plyr="fullscreen"], [aria-label*="Full screen" i], [aria-label*="Toàn màn hình" i], [class*="fullscreen" i]');
+                    if (fsHit && (document.querySelector('video') || (window.__tvbpCapturedStreams && window.__tvbpCapturedStreams.length > 0))) {
+                        requestNativeFullscreenForElement(fsHit);
+                        return;
+                    }
                     var clickable = (targetEl.closest && targetEl.closest('button, a, [role="button"], .vjs-big-play-button, .jw-display-icon-container, .art-icon, video')) || targetEl;
                     ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(tp) {
                         try {
@@ -190,6 +211,30 @@ enum TVBPInjectedScripts {
                 var nested = document.querySelectorAll('iframe');
                 for (var fi = 0; fi < nested.length; fi++) {
                     try { nested[fi].contentWindow.postMessage({ __tvbpBridge: 'extractVideo' }, '*'); } catch (e) {}
+                }
+            } else if (d.__tvbpBridge === 'pauseVideos') {
+                window.__tvbpNativeVideoLock = true;
+                var pVids = document.querySelectorAll('video, audio');
+                for (var pi = 0; pi < pVids.length; pi++) {
+                    try { pVids[pi].pause(); } catch (e) {}
+                }
+                var pFrames = document.querySelectorAll('iframe');
+                for (var pfi = 0; pfi < pFrames.length; pfi++) {
+                    try { pFrames[pfi].contentWindow.postMessage({ __tvbpBridge: 'pauseVideos' }, '*'); } catch (e) {}
+                }
+            } else if (d.__tvbpBridge === 'resumeVideos') {
+                window.__tvbpNativeVideoLock = false;
+                var rv = window.__tvbpActiveVideoElement || document.querySelector('video');
+                var seekSec = Number(d.seconds);
+                if (rv && isFinite(seekSec) && seekSec >= 0 && isFinite(rv.duration) && rv.duration > 0) {
+                    try { rv.currentTime = Math.min(seekSec, rv.duration - 0.5); } catch (e) {}
+                }
+                if (rv) {
+                    try { rv.play(); } catch (e) {}
+                }
+                var rFrames = document.querySelectorAll('iframe');
+                for (var rfi = 0; rfi < rFrames.length; rfi++) {
+                    try { rFrames[rfi].contentWindow.postMessage({ __tvbpBridge: 'resumeVideos', seconds: d.seconds }, '*'); } catch (e) {}
                 }
             }
         });
@@ -350,7 +395,16 @@ enum TVBPInjectedScripts {
             };
         }
 
+        window.__tvbpLastFullscreenPostMs = 0;
+        window.__tvbpFakeFullscreenElement = null;
+
         function requestNativeFullscreenForElement(el) {
+            var nowMs = Date.now();
+            if (nowMs - (window.__tvbpLastFullscreenPostMs || 0) < 600) {
+                return;
+            }
+            window.__tvbpLastFullscreenPostMs = nowMs;
+
             var video = null;
             if (el && el.tagName === 'VIDEO') {
                 video = el;
@@ -365,6 +419,7 @@ enum TVBPInjectedScripts {
             var currentTime = 0;
             var tracks = [];
             if (video) {
+                window.__tvbpActiveVideoElement = video;
                 src = video.currentSrc || video.src || '';
                 if (!src) {
                     var sourceEl = video.querySelector('source[src]');
@@ -384,6 +439,16 @@ enum TVBPInjectedScripts {
                     }
                 }
             }
+            if ((!src || src.indexOf('blob:') === 0) && window.__tvbpCapturedStreams && window.__tvbpCapturedStreams.length > 0) {
+                for (var ci = window.__tvbpCapturedStreams.length - 1; ci >= 0; ci--) {
+                    var cand = window.__tvbpCapturedStreams[ci];
+                    if (cand && cand.urlString && cand.urlString.indexOf('http') === 0) {
+                        src = cand.urlString;
+                        break;
+                    }
+                }
+            }
+            post('tvbpLog', { level: 'INFO', message: 'Fullscreen requested -> handing off to native AVPlayer', url: String(location.href || '') });
             post('tvbpFullscreen', {
                 urlString: src ? (src.indexOf('blob:') === 0 ? src : resolveAbsoluteURL(src)) : '',
                 pageURLString: String(location.href || ''),
@@ -393,22 +458,104 @@ enum TVBPInjectedScripts {
             });
         }
 
-        ['requestFullscreen', 'webkitRequestFullscreen', 'webkitEnterFullscreen'].forEach(function(fnName) {
-            if (window.Element && Element.prototype[fnName]) {
-                Element.prototype[fnName] = function() {
-                    // Hand off exclusively to TV Browser Pro's native AVPlayer / CSS fullscreen;
-                    // NEVER invoke private tvOS WebKit fullscreen (which creates a trapped key UIWindow).
-                    requestNativeFullscreenForElement(this);
-                    return Promise.resolve();
-                };
+        // Spoof standard & WebKit Fullscreen capability flags so YouTube / web players NEVER show
+        // "Your browser does not support full screen" even with private WKFullScreenWindowController disabled.
+        ['fullscreenEnabled', 'webkitFullscreenEnabled', 'webkitFullScreenEnabled'].forEach(function(prop) {
+            try {
+                if (window.Document && Document.prototype) {
+                    Object.defineProperty(Document.prototype, prop, {
+                        configurable: true,
+                        get: function() { return true; }
+                    });
+                }
+            } catch (e) {}
+            try {
+                Object.defineProperty(document, prop, {
+                    configurable: true,
+                    get: function() { return true; }
+                });
+            } catch (e) {}
+        });
+
+        ['fullscreenElement', 'webkitFullscreenElement', 'webkitCurrentFullScreenElement'].forEach(function(prop) {
+            try {
+                if (window.Document && Document.prototype) {
+                    Object.defineProperty(Document.prototype, prop, {
+                        configurable: true,
+                        get: function() { return window.__tvbpFakeFullscreenElement || null; }
+                    });
+                }
+            } catch (e) {}
+        });
+
+        ['fullscreen', 'webkitIsFullScreen'].forEach(function(prop) {
+            try {
+                if (window.Document && Document.prototype) {
+                    Object.defineProperty(Document.prototype, prop, {
+                        configurable: true,
+                        get: function() { return !!window.__tvbpFakeFullscreenElement; }
+                    });
+                }
+            } catch (e) {}
+        });
+
+        ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen'].forEach(function(fnName) {
+            try {
+                if (window.Document && Document.prototype) {
+                    Document.prototype[fnName] = function() {
+                        window.__tvbpFakeFullscreenElement = null;
+                        return Promise.resolve();
+                    };
+                }
+            } catch (e) {}
+        });
+
+        if (window.HTMLVideoElement && HTMLVideoElement.prototype) {
+            try {
+                Object.defineProperty(HTMLVideoElement.prototype, 'webkitSupportsFullscreen', {
+                    configurable: true,
+                    get: function() { return true; }
+                });
+            } catch (e) {}
+            try {
+                Object.defineProperty(HTMLVideoElement.prototype, 'webkitDisplayingFullscreen', {
+                    configurable: true,
+                    get: function() { return false; }
+                });
+            } catch (e) {}
+        }
+
+        ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'webkitEnterFullscreen', 'webkitEnterFullScreen'].forEach(function(fnName) {
+            if (window.Element && Element.prototype) {
+                try {
+                    Element.prototype[fnName] = function() {
+                        // Hand off exclusively to TV Browser Pro's native AVPlayer / CSS fullscreen;
+                        // NEVER invoke private tvOS WebKit fullscreen (which creates a trapped key UIWindow).
+                        requestNativeFullscreenForElement(this);
+                        return Promise.resolve();
+                    };
+                } catch (e) {}
             }
-            if (window.HTMLVideoElement && HTMLVideoElement.prototype[fnName]) {
-                HTMLVideoElement.prototype[fnName] = function() {
-                    requestNativeFullscreenForElement(this);
-                    return Promise.resolve();
-                };
+            if (window.HTMLVideoElement && HTMLVideoElement.prototype) {
+                try {
+                    HTMLVideoElement.prototype[fnName] = function() {
+                        requestNativeFullscreenForElement(this);
+                        return Promise.resolve();
+                    };
+                } catch (e) {}
             }
         });
+
+        // Direct fallback interceptor for player fullscreen buttons (YouTube, Video.js, JWPlayer, Artplayer, Plyr)
+        document.addEventListener('click', function(ev) {
+            var target = ev && ev.target;
+            if (!target || !target.closest) return;
+            var fsBtn = target.closest('.ytp-fullscreen-button, .vjs-fullscreen-control, .jw-icon-fullscreen, .art-icon-fullscreen, .plyr__control[data-plyr="fullscreen"], button[data-title-no-tooltip="Full screen"], button[aria-label*="Full screen" i], button[aria-label*="Toàn màn hình" i], [role="button"][aria-label*="Full screen" i], [role="button"][aria-label*="Toàn màn hình" i]');
+            if (fsBtn && (document.querySelector('video') || (window.__tvbpCapturedStreams && window.__tvbpCapturedStreams.length > 0))) {
+                try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
+                requestNativeFullscreenForElement(fsBtn);
+            }
+        }, true);
 
         // 3. Focused text-input tracker for native tvOS Keyboard & iPhone Keyboard sync
         function isEditableInput(el) {
@@ -516,6 +663,17 @@ enum TVBPInjectedScripts {
                 if (sEl) el = sEl;
             }
             if (!el) return JSON.stringify({ kind: 'default' });
+            if ((el.tagName || '').toUpperCase() === 'IFRAME' && el.contentWindow) {
+                var ifrRect = el.getBoundingClientRect();
+                try {
+                    el.contentWindow.postMessage({
+                        __tvbpBridge: 'hover',
+                        x: x - ifrRect.left,
+                        y: y - ifrRect.top
+                    }, '*');
+                } catch (e) {}
+                return JSON.stringify({ kind: 'pointer' });
+            }
             try {
                 el.dispatchEvent(new MouseEvent('mousemove', {
                     bubbles: true, cancelable: true, view: window, clientX: x, clientY: y
@@ -752,8 +910,28 @@ enum TVBPInjectedScripts {
                 return false;
             }
 
+            // If cursor is already inside a large video/embed iframe (e.g. nguonc.com player),
+            // let Swift apply smooth linear D-pad nudges inside the iframe instead of jumping past it.
+            var underCursor = document.elementFromPoint(Math.min(Math.max(0, curX), vw - 1), Math.min(Math.max(0, curY), vh - 1));
+            if (underCursor && (underCursor.tagName || '').toUpperCase() === 'IFRAME') {
+                var ir = underCursor.getBoundingClientRect();
+                if (ir.width >= 280 && ir.height >= 160) {
+                    var nextX = curX + (dir === 'right' ? 44 : (dir === 'left' ? -44 : 0));
+                    var nextY = curY + (dir === 'down' ? 44 : (dir === 'up' ? -44 : 0));
+                    if (nextX > ir.left + 6 && nextX < ir.right - 6 && nextY > ir.top + 6 && nextY < ir.bottom - 6) {
+                        return JSON.stringify({
+                            found: false,
+                            scrolled: false,
+                            x: curX,
+                            y: curY,
+                            kind: 'pointer'
+                        });
+                    }
+                }
+            }
+
             function collectCandidates() {
-                var sel = 'a[href], button, input:not([type="hidden"]), textarea, select, [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="textbox"], [role="searchbox"], [role="combobox"], [tabindex]:not([tabindex="-1"]), summary, video, [onclick]';
+                var sel = 'a[href], button, input:not([type="hidden"]), textarea, select, [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="textbox"], [role="searchbox"], [role="combobox"], [tabindex]:not([tabindex="-1"]), summary, video, iframe, [onclick]';
                 var nodes = document.querySelectorAll(sel);
                 var list = [];
                 var curNode = (window.__tvbpFocusedNode && document.contains(window.__tvbpFocusedNode)) ? window.__tvbpFocusedNode : null;
@@ -761,6 +939,7 @@ enum TVBPInjectedScripts {
                     var n = nodes[i];
                     if (n.disabled || n === curNode) continue;
                     var r = n.getBoundingClientRect();
+                    if ((n.tagName || '').toUpperCase() === 'IFRAME' && (r.width < 200 || r.height < 120)) continue;
                     if (r.width < 10 || r.height < 10) continue;
                     if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
                     var st = null;
@@ -1029,15 +1208,22 @@ enum TVBPInjectedScripts {
         for (var i = 0; i < vids.length; i++) {
             try { vids[i].pause(); } catch (e) {}
         }
+        var frames = document.querySelectorAll('iframe');
+        for (var fi = 0; fi < frames.length; fi++) {
+            try { frames[fi].contentWindow.postMessage({ __tvbpBridge: 'pauseVideos' }, '*'); } catch (e) {}
+        }
     })();
     """
 
     static func resumePageVideoScript(seekTo seconds: Double?) -> String {
         let seekJS: String
+        let secLiteral: String
         if let seconds, seconds.isFinite, seconds >= 0 {
             seekJS = "if (v && isFinite(v.duration) && v.duration > 0) { v.currentTime = Math.min(\(seconds), v.duration - 0.5); }"
+            secLiteral = String(seconds)
         } else {
             seekJS = ""
+            secLiteral = "null"
         }
         return """
         (function() {
@@ -1046,6 +1232,10 @@ enum TVBPInjectedScripts {
             \(seekJS)
             if (v) {
                 try { v.play(); } catch (e) {}
+            }
+            var frames = document.querySelectorAll('iframe');
+            for (var fi = 0; fi < frames.length; fi++) {
+                try { frames[fi].contentWindow.postMessage({ __tvbpBridge: 'resumeVideos', seconds: \(secLiteral) }, '*'); } catch (e) {}
             }
         })();
         """

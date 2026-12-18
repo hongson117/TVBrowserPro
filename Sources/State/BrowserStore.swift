@@ -46,6 +46,7 @@ final class LiveBrowserTab: Identifiable, ObservableObject {
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var lastErrorMessage: String?
+    @Published var hasPlayableVideo: Bool = false
 
     var capturedMedia: [MediaCandidate] = []
     let engine: WebKitEngineAdapter
@@ -495,11 +496,11 @@ final class BrowserStore: ObservableObject {
         syncTelemetrySnapshot()
     }
 
-    func stepDirection(_ direction: SpatialDirection, continuous: Bool = false) {
+    func stepDirection(_ direction: SpatialDirection, continuous: Bool = false, linearSpeed: Double? = nil) {
         guard let tab = activeTab, !tab.isHome, activeOverlay == .none, !isToolbarFocused else { return }
 
         if cursorMode == .scroll {
-            let step: CGFloat = continuous ? 52 : 340
+            let step: CGFloat = continuous ? 36 : 260
             let dx: CGFloat = (direction == .left ? -step : (direction == .right ? step : 0))
             let dy: CGFloat = (direction == .up ? -step : (direction == .down ? step : 0))
             tab.engine.scrollBy(dx: dx, dy: dy, at: webViewPoint(fromScreenPoint: cursorPosition))
@@ -508,10 +509,10 @@ final class BrowserStore: ObservableObject {
 
         if cursorMode == .cursor || continuous {
             cursorHighlightRect = nil
-            let step: Double = continuous ? 20 : 64
+            let step: Double = continuous ? (linearSpeed ?? 8.0) : 28.0
             let dx = (direction == .left ? -step : (direction == .right ? step : 0))
             let dy = (direction == .up ? -step : (direction == .down ? step : 0))
-            moveCursor(deltaX: dx, deltaY: dy, clearHighlight: true)
+            moveCursorLinear(deltaX: dx, deltaY: dy, clearHighlight: true)
             return
         }
 
@@ -538,9 +539,11 @@ final class BrowserStore: ObservableObject {
                     self.cursorHoverKind = nav.hoverKind
                 } else {
                     self.cursorHighlightRect = nil
-                    if !nav.scrolled && (direction == .left || direction == .right) {
-                        let nudge = (direction == .left) ? -120.0 : 120.0
-                        self.moveCursor(deltaX: nudge, deltaY: 0, clearHighlight: true)
+                    if !nav.scrolled {
+                        let nudge = 44.0
+                        let dx = (direction == .left ? -nudge : (direction == .right ? nudge : 0))
+                        let dy = (direction == .up ? -nudge : (direction == .down ? nudge : 0))
+                        self.moveCursorLinear(deltaX: dx, deltaY: dy, clearHighlight: true)
                     }
                 }
             }
@@ -550,7 +553,7 @@ final class BrowserStore: ObservableObject {
     func moveCursor(deltaX: Double, deltaY: Double, clearHighlight: Bool = true) {
         guard let tab = activeTab, !tab.isHome, activeOverlay == .none, !isToolbarFocused else { return }
         if cursorMode == .scroll {
-            tab.engine.scrollBy(dx: CGFloat(deltaX * 2.5), dy: CGFloat(deltaY * 2.5), at: webViewPoint(fromScreenPoint: cursorPosition))
+            tab.engine.scrollBy(dx: CGFloat(deltaX * 2.0), dy: CGFloat(deltaY * 2.0), at: webViewPoint(fromScreenPoint: cursorPosition))
             return
         }
         if clearHighlight {
@@ -565,6 +568,27 @@ final class BrowserStore: ObservableObject {
             sensitivity: settings.cursorSensitivity,
             viewport: vp
         )
+        applyCursorStepResult(step, on: tab)
+    }
+
+    func moveCursorLinear(deltaX: Double, deltaY: Double, clearHighlight: Bool = true) {
+        guard let tab = activeTab, !tab.isHome, activeOverlay == .none, !isToolbarFocused else { return }
+        if clearHighlight {
+            cursorHighlightRect = nil
+        }
+
+        let vp = currentCursorViewport()
+        let step = CursorPhysics.applyLinearStep(
+            current: cursorPosition,
+            deltaX: deltaX,
+            deltaY: deltaY,
+            sensitivity: settings.cursorSensitivity,
+            viewport: vp
+        )
+        applyCursorStepResult(step, on: tab)
+    }
+
+    private func applyCursorStepResult(_ step: CursorStepResult, on tab: LiveBrowserTab) {
         cursorPosition = step.position
 
         let webPoint = webViewPoint(fromScreenPoint: step.position)
@@ -692,7 +716,7 @@ final class BrowserStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 var all = result.candidates
-                all.append(contentsOf: tab.capturedMedia)
+                all.append(contentsOf: tab.capturedMedia.reversed())
                 if self.settings.preferNativeVideoPlayer,
                    let best = MediaStreamClassifier.pickBestNativeCandidate(from: all),
                    let streamURL = URL(string: best.urlString) {
@@ -845,6 +869,12 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
         tab.canGoBack = canGoBack
         tab.canGoForward = canGoForward
         if let urlStr = url?.absoluteString, !urlStr.isEmpty, urlStr != "about:blank" {
+            let oldBase = tab.urlString.split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
+            let newBase = urlStr.split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
+            if !oldBase.isEmpty && oldBase != newBase {
+                tab.capturedMedia.removeAll()
+                tab.hasPlayableVideo = false
+            }
             tab.urlString = urlStr
             tab.isHome = false
         }
@@ -895,13 +925,13 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
 
     func engine(_ engine: BrowserEngineAdapter, didCaptureMedia candidate: MediaCandidate) {
         guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }) else { return }
-        if !tab.capturedMedia.contains(where: { $0.urlString == candidate.urlString }) {
-            tab.capturedMedia.append(candidate)
-            if tab.capturedMedia.count > 25 {
-                tab.capturedMedia.removeFirst()
-            }
-            TVBPLogger.shared.debug("VIDEO", "Captured \(candidate.kind) stream (\(candidate.source)): \(candidate.urlString.prefix(120))")
+        tab.capturedMedia.removeAll(where: { $0.urlString == candidate.urlString })
+        tab.capturedMedia.append(candidate)
+        if tab.capturedMedia.count > 25 {
+            tab.capturedMedia.removeFirst()
         }
+        tab.hasPlayableVideo = tab.capturedMedia.contains(where: { MediaStreamClassifier.isAVPlayerDirectPlayable($0) })
+        TVBPLogger.shared.debug("VIDEO", "Captured \(candidate.kind) stream (\(candidate.source)): \(candidate.urlString.prefix(120))")
     }
 
     func engine(_ engine: BrowserEngineAdapter, didRequestVideoFullscreen candidate: MediaCandidate) {

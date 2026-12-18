@@ -67,6 +67,28 @@ final class TVBrowserCoreTests: XCTestCase {
             viewport: viewport
         )
         XCTAssertEqual(nanMove.position, center)
+
+        // Precision damping for slow touchpad movements (must move LESS than raw delta for tiny nudges)
+        let fineNudge = CursorPhysics.applyMove(
+            current: center,
+            deltaX: 4,
+            deltaY: 0,
+            sensitivity: 1.0,
+            viewport: viewport
+        )
+        XCTAssertLessThan(fineNudge.position.x - center.x, 4.0)
+        XCTAssertGreaterThan(fineNudge.position.x - center.x, 2.5)
+
+        // Linear D-pad step must move exact distance without runaway acceleration
+        let linearStep = CursorPhysics.applyLinearStep(
+            current: center,
+            deltaX: 28,
+            deltaY: 0,
+            sensitivity: 1.0,
+            viewport: viewport
+        )
+        XCTAssertEqual(linearStep.position.x, center.x + 28.0, accuracy: 0.01)
+
         XCTAssertEqual(CursorMode.smart.nextMode, .cursor)
         XCTAssertEqual(CursorMode.cursor.nextMode, .scroll)
         XCTAssertEqual(CursorMode.scroll.nextMode, .smart)

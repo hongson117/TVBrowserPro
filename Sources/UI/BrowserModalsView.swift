@@ -455,9 +455,9 @@ struct SettingsModalView: View {
                         store.updateSettings { $0.pageZoomPercent = steps[(idx + 1) % steps.count] }
                     }
 
-                    settingRow(title: "Độ nhạy con trỏ chuột", value: String(format: "%.1fx", store.settings.cursorSensitivity)) {
-                        let steps = [0.7, 1.0, 1.3, 1.6, 2.0]
-                        let idx = steps.firstIndex(where: { abs($0 - store.settings.cursorSensitivity) < 0.08 }) ?? 1
+                    settingRow(title: "Độ nhạy con trỏ chuột", value: cursorSensitivityLabel(store.settings.cursorSensitivity)) {
+                        let steps = [0.4, 0.7, 1.0, 1.4, 1.8]
+                        let idx = steps.firstIndex(where: { abs($0 - store.settings.cursorSensitivity) < 0.08 }) ?? 2
                         store.updateSettings { $0.cursorSensitivity = steps[(idx + 1) % steps.count] }
                     }
 
@@ -481,6 +481,16 @@ struct SettingsModalView: View {
         .frame(maxWidth: 1320, maxHeight: 860)
         .background(Color(red: 0.07, green: 0.10, blue: 0.17))
         .cornerRadius(28)
+    }
+
+    private func cursorSensitivityLabel(_ value: Double) -> String {
+        switch value {
+        case ..<0.55: return String(format: "%.1fx (Rất chậm)", value)
+        case ..<0.85: return String(format: "%.1fx (Chậm)", value)
+        case ..<1.20: return String(format: "%.1fx (Chuẩn)", value)
+        case ..<1.60: return String(format: "%.1fx (Nhanh)", value)
+        default: return String(format: "%.1fx (Rất nhanh)", value)
+        }
     }
 
     private func settingRow(title: String, value: String, action: @escaping () -> Void) -> some View {

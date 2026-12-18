@@ -227,7 +227,8 @@ private struct ActiveWebTabView: View {
                     highlightRect: store.cursorHighlightRect,
                     mode: store.cursorMode,
                     hoverKind: store.cursorHoverKind,
-                    clickPulse: store.cursorClickPulse
+                    clickPulse: store.cursorClickPulse,
+                    hasPlayableVideo: tab.hasPlayableVideo
                 )
             }
         }
@@ -277,11 +278,26 @@ private struct BrowserStatusStripView: View {
 
                 Spacer()
 
+                if tab.hasPlayableVideo {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(.black)
+                        Text("Video sẵn sàng · Giữ Play/Pause phóng lớn")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.black)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.cyan)
+                    .cornerRadius(8)
+                }
+
                 Text("Tab \(store.tabs.count) · \(store.cursorMode.displayName)")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(.cyan)
 
-                Text("Bấm Play/Pause mở Thanh công cụ")
+                Text("Bấm Play/Pause: Thanh công cụ")
                     .font(.system(size: 17))
                     .foregroundColor(.white.opacity(0.65))
                     .padding(.horizontal, 12)
@@ -382,9 +398,17 @@ private struct BrowserTopBarView: View {
                     store.isToolbarFocused = false
                     store.triggerFullscreenVideo()
                 } label: {
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 20))
-                        .frame(width: 46, height: 46)
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 18, weight: .bold))
+                        if tab.hasPlayableVideo {
+                            Text("Phóng lớn")
+                                .font(.system(size: 17, weight: .bold))
+                        }
+                    }
+                    .foregroundColor(tab.hasPlayableVideo ? .cyan : .white)
+                    .padding(.horizontal, tab.hasPlayableVideo ? 12 : 0)
+                    .frame(minWidth: 46, height: 46)
                 }
 
                 Button {
