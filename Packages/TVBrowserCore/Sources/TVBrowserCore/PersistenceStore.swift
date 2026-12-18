@@ -25,10 +25,52 @@ public final class PersistenceStore {
     }
 
     public func loadBookmarks() -> [BookmarkItem] {
-        guard let items: [BookmarkItem] = readJSON(fileName: "bookmarks.json"), !items.isEmpty else {
-            return BookmarkItem.defaults
+        guard var items: [BookmarkItem] = readJSON(fileName: "bookmarks.json"), !items.isEmpty else {
+            let initial = BookmarkItem.defaults
+            saveBookmarks(initial)
+            markBookmarkSeeded("bookmarks_v107")
+            return initial
+        }
+
+        // One-time migration for existing Apple TV installs: remove Facebook & Gmail, add NguonC Phim Lẻ & TikTok.
+        if !isBookmarkSeeded("bookmarks_v107") {
+            items.removeAll { item in
+                let host = URL(string: item.urlString)?.host?.lowercased() ?? ""
+                return host == "facebook.com"
+                    || host.hasSuffix(".facebook.com")
+                    || host == "mail.google.com"
+            }
+
+            let nguoncURL = "https://phim.nguonc.com/danh-sach/phim-le"
+            if !items.contains(where: { $0.urlString.caseInsensitiveCompare(nguoncURL) == .orderedSame }) {
+                items.insert(
+                    BookmarkItem(title: "NguonC Phim Lẻ", urlString: nguoncURL, accentHex: "#F97316"),
+                    at: min(2, items.count)
+                )
+            }
+
+            let tiktokURL = "https://www.tiktok.com"
+            if !items.contains(where: { (URL(string: $0.urlString)?.host?.lowercased() ?? "").contains("tiktok.com") }) {
+                items.insert(
+                    BookmarkItem(title: "TikTok", urlString: tiktokURL, accentHex: "#EE1D52"),
+                    at: min(3, items.count)
+                )
+            }
+
+            saveBookmarks(items)
+            markBookmarkSeeded("bookmarks_v107")
         }
         return items
+    }
+
+    private func isBookmarkSeeded(_ key: String) -> Bool {
+        let marker = baseDirectory.appendingPathComponent(".seed_\(key)")
+        return fileManager.fileExists(atPath: marker.path)
+    }
+
+    private func markBookmarkSeeded(_ key: String) {
+        let marker = baseDirectory.appendingPathComponent(".seed_\(key)")
+        try? Data("1".utf8).write(to: marker, options: .atomic)
     }
 
     public func saveBookmarks(_ bookmarks: [BookmarkItem]) {

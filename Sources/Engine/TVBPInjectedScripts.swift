@@ -67,7 +67,11 @@ enum TVBPInjectedScripts {
                         stripYTAdsObject(obj.playerResponse);
                     }
                     if (stripped) {
-                        post('tvbpLog', { level: 'INFO', message: 'YT-ADBLOCK stripped ad payload from player response', url: String(location.href || '') });
+                        var nowMs = Date.now();
+                        if (!window.__tvbpLastYTAdLog || nowMs - window.__tvbpLastYTAdLog > 30000) {
+                            window.__tvbpLastYTAdLog = nowMs;
+                            post('tvbpLog', { level: 'INFO', message: 'YT-ADBLOCK stripped ad payload from player response', url: String(location.href || '') });
+                        }
                     }
                 } catch (e) {}
                 return obj;

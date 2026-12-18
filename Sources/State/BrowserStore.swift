@@ -628,11 +628,14 @@ final class BrowserStore: ObservableObject {
     /// Directly opens Apple TV's default full-screen keyboard (auto-triggering iPhone Continuity Keyboard)
     /// for an active `<input>` / `<textarea>` / `contenteditable` field inside the webpage.
     func presentNativeWebInputKeyboard(for state: ActiveInputState) {
+        if NativeTVKeyboardPresenter.shared.isPresenting {
+            return
+        }
         activeInputState = state
         activeOverlay = .none
         isToolbarFocused = false
         let now = ProcessInfo.processInfo.systemUptime
-        suppressFocusinKeyboardUntil = now + 1.5
+        suppressFocusinKeyboardUntil = now + 2.0
 
         let fieldTitle = state.placeholder.isEmpty ? "Nhập nội dung" : state.placeholder
         let isMultiline = (state.inputType.lowercased() == "textarea")

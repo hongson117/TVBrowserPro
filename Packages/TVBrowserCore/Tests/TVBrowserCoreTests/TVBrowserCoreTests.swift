@@ -78,7 +78,28 @@ final class TVBrowserCoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = PersistenceStore(baseDirectory: tempDir, maxHistoryCount: 5)
-        XCTAssertFalse(store.loadBookmarks().isEmpty)
+        let loadedDefaults = store.loadBookmarks()
+        XCTAssertFalse(loadedDefaults.isEmpty)
+        XCTAssertTrue(loadedDefaults.contains(where: { $0.urlString == "https://phim.nguonc.com/danh-sach/phim-le" }))
+        XCTAssertTrue(loadedDefaults.contains(where: { $0.urlString == "https://www.tiktok.com" }))
+        XCTAssertFalse(loadedDefaults.contains(where: { $0.urlString.contains("facebook.com") }))
+        XCTAssertFalse(loadedDefaults.contains(where: { $0.urlString.contains("mail.google.com") }))
+
+        // Test one-time migration from legacy saved bookmarks containing Facebook & Gmail
+        let legacyDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TVBrowserCoreLegacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        let legacyStore = PersistenceStore(baseDirectory: legacyDir, maxHistoryCount: 5)
+        legacyStore.saveBookmarks([
+            BookmarkItem(title: "Google", urlString: "https://www.google.com"),
+            BookmarkItem(title: "Facebook", urlString: "https://www.facebook.com"),
+            BookmarkItem(title: "Gmail", urlString: "https://mail.google.com")
+        ])
+        let migrated = legacyStore.loadBookmarks()
+        XCTAssertFalse(migrated.contains(where: { $0.urlString.contains("facebook.com") }))
+        XCTAssertFalse(migrated.contains(where: { $0.urlString.contains("mail.google.com") }))
+        XCTAssertTrue(migrated.contains(where: { $0.urlString == "https://phim.nguonc.com/danh-sach/phim-le" }))
+        XCTAssertTrue(migrated.contains(where: { $0.urlString == "https://www.tiktok.com" }))
 
         var bookmarks = store.loadBookmarks()
         bookmarks.append(BookmarkItem(title: "Test Site", urlString: "https://example.org"))

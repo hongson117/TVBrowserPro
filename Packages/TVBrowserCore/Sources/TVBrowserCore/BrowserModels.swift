@@ -134,8 +134,8 @@ public struct BookmarkItem: Identifiable, Codable, Equatable, Sendable {
         [
             BookmarkItem(title: "Google", urlString: "https://www.google.com", accentHex: "#4285F4"),
             BookmarkItem(title: "YouTube", urlString: "https://www.youtube.com", accentHex: "#FF0033"),
-            BookmarkItem(title: "Facebook", urlString: "https://www.facebook.com", accentHex: "#1877F2"),
-            BookmarkItem(title: "Gmail", urlString: "https://mail.google.com", accentHex: "#EA4335"),
+            BookmarkItem(title: "NguonC Phim Lẻ", urlString: "https://phim.nguonc.com/danh-sach/phim-le", accentHex: "#F97316"),
+            BookmarkItem(title: "TikTok", urlString: "https://www.tiktok.com", accentHex: "#EE1D52"),
             BookmarkItem(title: "GitHub", urlString: "https://github.com", accentHex: "#6E40C9"),
             BookmarkItem(title: "VnExpress", urlString: "https://vnexpress.net", accentHex: "#9F224E"),
             BookmarkItem(title: "Wikipedia", urlString: "https://www.wikipedia.org", accentHex: "#475569"),

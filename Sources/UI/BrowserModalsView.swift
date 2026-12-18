@@ -10,8 +10,8 @@ struct OmniboxModalView: View {
     private let quickShortcuts: [(String, String)] = [
         ("Google", "https://www.google.com"),
         ("YouTube", "https://www.youtube.com"),
-        ("Facebook", "https://www.facebook.com"),
-        ("Gmail", "https://mail.google.com"),
+        ("NguonC", "https://phim.nguonc.com/danh-sach/phim-le"),
+        ("TikTok", "https://www.tiktok.com"),
         ("GitHub", "https://github.com"),
         ("VnExpress", "https://vnexpress.net")
     ]
