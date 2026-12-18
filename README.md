@@ -40,11 +40,12 @@ Không cần cài app trên iPhone: quét mã QR trên màn hình Apple TV hoặ
 
 ## Phím tắt Siri Remote
 
-- **Vuốt mặt cảm ứng / Phím mũi tên**: Di chuyển con trỏ chuột (hoặc cuộn trang khi đang ở Scroll Mode). Đẩy con trỏ chạm mép trên hoặc bấm **Play/Pause** để chuyển focus lên thanh công cụ.
-- **Bấm Select (1 lần)**: Click tại vị trí con trỏ (tự bật bàn phím khi bấm vào ô nhập liệu).
-- **Bấm đúp Select**: Chuyển nhanh giữa **Cursor Mode** và **Scroll Mode**.
+- **Phím mũi tên Lên / Xuống / Trái / Phải (Smart D-Pad mặc định)**: Nhảy trực tiếp kèm khung viền sáng xanh vào nút/link/ô nhập gần nhất và tự động cuộn trang khi chạm mép dưới/trên. Giữ phím mũi tên để di chuột hoặc cuộn liên tục.
+- **Vuốt mặt cảm ứng**: Di chuyển con trỏ chuột tự do mượt (có vùng chết 14pt chống rung ngón tay khi bấm Select) và tự cuộn khi chạm mép màn hình.
+- **Bấm Select**: Luôn nhấn trực tiếp vào nút/link đang được chọn trên trang web (không bị nhảy lên thanh công cụ ngay cả khi nhấp đúp).
+- **Bấm Play/Pause**: Mở/đóng **Thanh công cụ** (URL, Lùi/Tiến, Tải lại, Đổi chế độ `Smart D-Pad / Chuột tự do / Cuộn trang`, Video Fullscreen, Bookmark, Tabs, Cài đặt). Khi đang ở Thanh công cụ, bấm **Mũi tên Xuống**, **Menu**, hoặc **Play/Pause** để quay lại trang web ngay.
 - **Giữ Play/Pause (~0.5s)**: Đẩy video đang phát sang **Native Fullscreen Video Mode** (`AVPlayer` nếu bắt được HLS/MP4, hoặc phóng toàn màn hình HTML5 nếu là luồng blob/MSE).
-- **Bấm Menu**: Đóng popup / thoát Video Fullscreen / quay lại trang trước.
+- **Bấm Menu**: Đóng popup / đóng Thanh công cụ / thoát Video Fullscreen / quay lại trang trước.
 
 ## Build & Sideload IPA
 

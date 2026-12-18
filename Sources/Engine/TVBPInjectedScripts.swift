@@ -359,10 +359,24 @@ enum TVBPInjectedScripts {
         """
         (function() {
             var x = \(x), y = \(y);
-            var el = document.elementFromPoint(x, y);
-            if (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function') {
-                var sEl = el.shadowRoot.elementFromPoint(x, y);
-                if (sEl) el = sEl;
+            function hitAt(px, py) {
+                var node = document.elementFromPoint(px, py);
+                if (node && node.shadowRoot && typeof node.shadowRoot.elementFromPoint === 'function') {
+                    var s = node.shadowRoot.elementFromPoint(px, py);
+                    if (s) node = s;
+                }
+                return node;
+            }
+            var el = hitAt(x, y);
+            if (!el || el === document.body || el === document.documentElement) {
+                var offsets = [[0,-8],[0,8],[-8,0],[8,0],[-14,-14],[14,14]];
+                for (var i = 0; i < offsets.length; i++) {
+                    var cand = hitAt(x + offsets[i][0], y + offsets[i][1]);
+                    if (cand && cand !== document.body && cand !== document.documentElement) {
+                        el = cand;
+                        break;
+                    }
+                }
             }
             if (!el) return JSON.stringify({ isTextInput: false, isVideo: false, fieldID: '', value: '', placeholder: '', inputType: 'text' });
 
@@ -377,12 +391,22 @@ enum TVBPInjectedScripts {
                 return false;
             }
 
-            var target = (el.closest && el.closest('a, button, input, textarea, select, [role="button"], [role="link"], [role="tab"], label, video')) || el;
+            var selector = 'a, button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [tabindex]:not([tabindex="-1"]), label, summary, video, [onclick]';
+            var target = null;
+            if (window.__tvbpFocusedNode && document.contains(window.__tvbpFocusedNode)) {
+                var fr = window.__tvbpFocusedNode.getBoundingClientRect();
+                if (x >= fr.left - 8 && x <= fr.right + 8 && y >= fr.top - 8 && y <= fr.bottom + 8) {
+                    target = window.__tvbpFocusedNode;
+                }
+            }
+            if (!target) {
+                target = (el.closest && el.closest(selector)) || el;
+            }
             if (typeof target.focus === 'function') {
                 try { target.focus(); } catch (e) {}
             }
 
-            ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function(type) {
+            ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(type) {
                 try {
                     var ev = new MouseEvent(type, {
                         view: window, bubbles: true, cancelable: true,
@@ -391,8 +415,15 @@ enum TVBPInjectedScripts {
                     target.dispatchEvent(ev);
                 } catch (e) {}
             });
-            if (typeof target.click === 'function' && target.tagName !== 'A') {
+            if (typeof target.click === 'function') {
                 try { target.click(); } catch (e) {}
+            } else {
+                try {
+                    target.dispatchEvent(new MouseEvent('click', {
+                        view: window, bubbles: true, cancelable: true,
+                        clientX: x, clientY: y, screenX: x, screenY: y, buttons: 1
+                    }));
+                } catch (e) {}
             }
 
             var editable = isEditable(target) ? target : (isEditable(el) ? el : (isEditable(document.activeElement) ? document.activeElement : null));
@@ -422,6 +453,193 @@ enum TVBPInjectedScripts {
                 placeholder: '',
                 inputType: 'text'
             });
+        })();
+        """
+    }
+
+    static func spatialNavigateScript(direction: String, x: Double, y: Double, scrollStep: Double = 320) -> String {
+        let dirLiteral = jsonEncodedString(direction)
+        return """
+        (function() {
+            var dir = \(dirLiteral);
+            var curX = \(x), curY = \(y);
+            var step = \(scrollStep);
+            var vw = window.innerWidth || document.documentElement.clientWidth || 1920;
+            var vh = window.innerHeight || document.documentElement.clientHeight || 1080;
+
+            function findScrollableContainer(startEl, dx, dy) {
+                var node = startEl;
+                while (node && node !== document.body && node !== document.documentElement) {
+                    try {
+                        var st = getComputedStyle(node);
+                        if (dy !== 0 && (st.overflowY === 'auto' || st.overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 4) {
+                            return node;
+                        }
+                        if (dx !== 0 && (st.overflowX === 'auto' || st.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 4) {
+                            return node;
+                        }
+                    } catch (e) {}
+                    node = node.parentElement;
+                }
+                return null;
+            }
+
+            function performScroll(dx, dy) {
+                var el = document.elementFromPoint(Math.min(Math.max(0, curX), vw - 1), Math.min(Math.max(0, curY), vh - 1));
+                var container = findScrollableContainer(el, dx, dy);
+                if (container) {
+                    var prevTop = container.scrollTop;
+                    var prevLeft = container.scrollLeft;
+                    container.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                    if (container.scrollTop !== prevTop || container.scrollLeft !== prevLeft) {
+                        return true;
+                    }
+                }
+                var winY = window.scrollY;
+                var winX = window.scrollX;
+                window.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                if (window.scrollY !== winY || window.scrollX !== winX) return true;
+                var se = document.scrollingElement || document.documentElement || document.body;
+                if (se) {
+                    var sTop = se.scrollTop, sLeft = se.scrollLeft;
+                    se.scrollTop += dy;
+                    se.scrollLeft += dx;
+                    return (se.scrollTop !== sTop || se.scrollLeft !== sLeft);
+                }
+                return false;
+            }
+
+            function collectCandidates() {
+                var sel = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [tabindex]:not([tabindex="-1"]), summary, video, [onclick]';
+                var nodes = document.querySelectorAll(sel);
+                var list = [];
+                var curNode = (window.__tvbpFocusedNode && document.contains(window.__tvbpFocusedNode)) ? window.__tvbpFocusedNode : null;
+                for (var i = 0; i < nodes.length; i++) {
+                    var n = nodes[i];
+                    if (n.disabled || n === curNode) continue;
+                    var r = n.getBoundingClientRect();
+                    if (r.width < 10 || r.height < 10) continue;
+                    if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
+                    var st = null;
+                    try { st = getComputedStyle(n); } catch (e) {}
+                    if (st && (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0)) continue;
+                    var cx = Math.min(Math.max(r.left + r.width * 0.5, 4), vw - 4);
+                    var cy = Math.min(Math.max(r.top + r.height * 0.5, 4), vh - 4);
+                    if (curNode && (curNode.contains(n) || n.contains(curNode)) && Math.hypot(cx - curX, cy - curY) < 28) {
+                        continue;
+                    }
+                    list.push({ node: n, rect: r, cx: cx, cy: cy });
+                }
+                return list;
+            }
+
+            function pickBest(cands) {
+                var best = null;
+                var bestScore = Infinity;
+                for (var i = 0; i < cands.length; i++) {
+                    var c = cands[i];
+                    var dx = c.cx - curX;
+                    var dy = c.cy - curY;
+                    var primary = 0, cross = 0;
+                    if (dir === 'down') {
+                        if (dy <= 10) continue;
+                        primary = dy; cross = Math.abs(dx);
+                    } else if (dir === 'up') {
+                        if (dy >= -10) continue;
+                        primary = -dy; cross = Math.abs(dx);
+                    } else if (dir === 'right') {
+                        if (dx <= 10) continue;
+                        primary = dx; cross = Math.abs(dy);
+                    } else if (dir === 'left') {
+                        if (dx >= -10) continue;
+                        primary = -dx; cross = Math.abs(dy);
+                    }
+                    var score = primary + cross * 2.1;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = c;
+                    }
+                }
+                return best;
+            }
+
+            var picked = pickBest(collectCandidates());
+            var didScroll = false;
+
+            if (!picked) {
+                var sdx = (dir === 'right' ? step : (dir === 'left' ? -step : 0));
+                var sdy = (dir === 'down' ? step : (dir === 'up' ? -step : 0));
+                didScroll = performScroll(sdx, sdy);
+                if (didScroll) {
+                    // Re-scan after scroll so newly revealed buttons snap immediately
+                    if (dir === 'down') curY = Math.max(20, curY - step * 0.85);
+                    if (dir === 'up') curY = Math.min(vh - 20, curY + step * 0.85);
+                    picked = pickBest(collectCandidates());
+                }
+            }
+
+            if (picked) {
+                window.__tvbpFocusedNode = picked.node;
+                var r = picked.rect;
+                if (r.top < 16 || r.bottom > vh - 16) {
+                    try { picked.node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' }); } catch (e) {}
+                    r = picked.node.getBoundingClientRect();
+                }
+                var fx = Math.min(Math.max(r.left + r.width * 0.5, 4), vw - 4);
+                var fy = Math.min(Math.max(r.top + r.height * 0.5, 4), vh - 4);
+                try {
+                    picked.node.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window, clientX: fx, clientY: fy }));
+                    picked.node.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: window, clientX: fx, clientY: fy }));
+                } catch (e) {}
+                var tag = (picked.node.tagName || '').toUpperCase();
+                var kind = (tag === 'INPUT' || tag === 'TEXTAREA' || picked.node.isContentEditable) ? 'text' : 'pointer';
+                return JSON.stringify({
+                    found: true,
+                    scrolled: didScroll,
+                    x: fx,
+                    y: fy,
+                    left: r.left,
+                    top: r.top,
+                    width: r.width,
+                    height: r.height,
+                    kind: kind
+                });
+            }
+
+            return JSON.stringify({
+                found: false,
+                scrolled: didScroll,
+                x: curX,
+                y: curY,
+                kind: 'default'
+            });
+        })();
+        """
+    }
+
+    static func smartScrollScript(x: Double, y: Double, dx: Double, dy: Double) -> String {
+        """
+        (function() {
+            var px = \(x), py = \(y), dx = \(dx), dy = \(dy);
+            var vw = window.innerWidth || 1920, vh = window.innerHeight || 1080;
+            var node = document.elementFromPoint(Math.min(Math.max(0, px), vw - 1), Math.min(Math.max(0, py), vh - 1));
+            while (node && node !== document.body && node !== document.documentElement) {
+                try {
+                    var st = getComputedStyle(node);
+                    var canY = dy !== 0 && (st.overflowY === 'auto' || st.overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 4;
+                    var canX = dx !== 0 && (st.overflowX === 'auto' || st.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 4;
+                    if (canY || canX) {
+                        var beforeY = node.scrollTop, beforeX = node.scrollLeft;
+                        node.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                        if (node.scrollTop !== beforeY || node.scrollLeft !== beforeX) return 'container';
+                    }
+                } catch (e) {}
+                node = node.parentElement;
+            }
+            var wy = window.scrollY, wx = window.scrollX;
+            window.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+            if (window.scrollY !== wy || window.scrollX !== wx) return 'window';
+            return 'none';
         })();
         """
     }

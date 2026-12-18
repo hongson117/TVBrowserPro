@@ -44,8 +44,8 @@ public enum CursorPhysics {
         deltaY: Double,
         sensitivity: Double,
         viewport: CursorViewport,
-        edgeMargin: Double = 64.0,
-        maxAutoScrollSpeed: Double = 28.0
+        edgeMargin: Double = 110.0,
+        maxAutoScrollSpeed: Double = 36.0
     ) -> CursorStepResult {
         guard deltaX.isFinite, deltaY.isFinite, sensitivity.isFinite else {
             return CursorStepResult(position: current, autoScrollDeltaX: 0, autoScrollDeltaY: 0)
@@ -53,8 +53,8 @@ public enum CursorPhysics {
 
         let clampedSensitivity = min(max(sensitivity, 0.4), 2.5)
         let speed = hypot(deltaX, deltaY)
-        // Mild acceleration curve: slow drags remain pixel-accurate; fast swipes traverse 1920px quickly.
-        let accel = 1.0 + min(speed / 45.0, 1.8)
+        // Responsive curve: slow thumb movements remain precise on buttons, quick swipes cross 1920px cleanly.
+        let accel = 1.0 + min(speed / 18.0, 2.4)
         let scaledDX = deltaX * clampedSensitivity * accel
         let scaledDY = deltaY * clampedSensitivity * accel
 

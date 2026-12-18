@@ -8,6 +8,18 @@ enum CursorHoverKind: String {
     case text
 }
 
+struct SpatialNavResult {
+    let found: Bool
+    let scrolled: Bool
+    let targetPoint: CGPoint
+    let highlightRect: CGRect?
+    let hoverKind: CursorHoverKind
+}
+
+enum SpatialDirection: String {
+    case up, down, left, right
+}
+
 struct WebTapResult {
     let isTextInput: Bool
     let isVideo: Bool
@@ -45,7 +57,8 @@ protocol BrowserEngineAdapter: AnyObject {
 
     func hoverAt(point: CGPoint, completion: @escaping (CursorHoverKind) -> Void)
     func tapAt(point: CGPoint, completion: @escaping (WebTapResult) -> Void)
-    func scrollBy(dx: CGFloat, dy: CGFloat)
+    func spatialNavigate(direction: SpatialDirection, from point: CGPoint, completion: @escaping (SpatialNavResult) -> Void)
+    func scrollBy(dx: CGFloat, dy: CGFloat, at point: CGPoint?)
     func setInputValue(_ text: String, fieldID: String?, submit: Bool, completion: ((Bool) -> Void)?)
 
     func extractActiveVideo(at point: CGPoint?, completion: @escaping (VideoExtractionResult) -> Void)
@@ -168,20 +181,61 @@ final class WebKitEngineAdapter: NSObject, BrowserEngineAdapter {
         }
     }
 
-    func scrollBy(dx: CGFloat, dy: CGFloat) {
-        if let sv = webView.webScrollView {
+    func spatialNavigate(direction: SpatialDirection, from point: CGPoint, completion: @escaping (SpatialNavResult) -> Void) {
+        let js = TVBPInjectedScripts.spatialNavigateScript(
+            direction: direction.rawValue,
+            x: Double(point.x),
+            y: Double(point.y),
+            scrollStep: 320
+        )
+        webView.evaluateJavaScript(js) { result, _ in
+            guard let json = result as? String,
+                  let data = json.data(using: .utf8),
+                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                completion(SpatialNavResult(found: false, scrolled: false, targetPoint: point, highlightRect: nil, hoverKind: .default))
+                return
+            }
+            let found = (dict["found"] as? Bool) ?? false
+            let scrolled = (dict["scrolled"] as? Bool) ?? false
+            let x = (dict["x"] as? Double) ?? Double(point.x)
+            let y = (dict["y"] as? Double) ?? Double(point.y)
+            let kindRaw = (dict["kind"] as? String) ?? "default"
+            let kind = CursorHoverKind(rawValue: kindRaw) ?? .default
+
+            var rect: CGRect?
+            if found,
+               let l = dict["left"] as? Double,
+               let t = dict["top"] as? Double,
+               let w = dict["width"] as? Double,
+               let h = dict["height"] as? Double {
+                rect = CGRect(x: l, y: t, width: w, height: h)
+            }
+            completion(SpatialNavResult(
+                found: found,
+                scrolled: scrolled,
+                targetPoint: CGPoint(x: x, y: y),
+                highlightRect: rect,
+                hoverKind: kind
+            ))
+        }
+    }
+
+    func scrollBy(dx: CGFloat, dy: CGFloat, at point: CGPoint?) {
+        let px = Double(point?.x ?? 960)
+        let py = Double(point?.y ?? 540)
+        webView.evaluateJavaScript(TVBPInjectedScripts.smartScrollScript(x: px, y: py, dx: Double(dx), dy: Double(dy))) { [weak self] res, _ in
+            guard let status = res as? String, status == "none",
+                  let sv = self?.webView.webScrollView else { return }
             let maxX = max(0, sv.contentSize.width - sv.bounds.width)
             let maxY = max(0, sv.contentSize.height - sv.bounds.height)
-            if maxY > 1 || maxX > 1 {
+            if maxY > 2 || maxX > 2 {
                 let target = CGPoint(
                     x: min(max(0, sv.contentOffset.x + dx), maxX),
                     y: min(max(0, sv.contentOffset.y + dy), maxY)
                 )
                 sv.setContentOffset(target, animated: false)
-                return
             }
         }
-        webView.evaluateJavaScript(TVBPInjectedScripts.scrollScript(dx: Double(dx), dy: Double(dy)), completion: nil)
     }
 
     func setInputValue(_ text: String, fieldID: String?, submit: Bool, completion: ((Bool) -> Void)?) {

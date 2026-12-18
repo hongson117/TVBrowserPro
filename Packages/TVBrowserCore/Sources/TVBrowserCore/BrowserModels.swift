@@ -55,14 +55,24 @@ public enum UserAgentProfile: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public enum CursorMode: String, Codable, Sendable {
+public enum CursorMode: String, Codable, CaseIterable, Sendable {
+    case smart
     case cursor
     case scroll
 
     public var displayName: String {
         switch self {
-        case .cursor: return "Cursor Mode"
-        case .scroll: return "Scroll Mode"
+        case .smart: return "Smart D-Pad"
+        case .cursor: return "Chuột tự do"
+        case .scroll: return "Cuộn trang"
+        }
+    }
+
+    public var nextMode: CursorMode {
+        switch self {
+        case .smart: return .cursor
+        case .cursor: return .scroll
+        case .scroll: return .smart
         }
     }
 }

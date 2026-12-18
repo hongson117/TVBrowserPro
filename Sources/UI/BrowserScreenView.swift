@@ -180,7 +180,11 @@ private struct ActiveWebTabView: View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 if store.showTopBar {
-                    BrowserTopBarView(store: store, tab: tab)
+                    if store.isToolbarFocused {
+                        BrowserTopBarView(store: store, tab: tab)
+                    } else {
+                        BrowserStatusStripView(store: store, tab: tab)
+                    }
                 }
 
                 ZStack {
@@ -204,9 +208,6 @@ private struct ActiveWebTabView: View {
                                     .font(.system(size: 19))
                                     .foregroundColor(.white)
                                     .lineLimit(2)
-                                Button("Thử lại") {
-                                    store.reloadOrStop()
-                                }
                             }
                             .padding(.horizontal, 24)
                             .padding(.vertical, 14)
@@ -214,6 +215,7 @@ private struct ActiveWebTabView: View {
                             .cornerRadius(14)
                             .padding(.bottom, 90)
                         }
+                        .allowsHitTesting(false)
                     }
                 }
             }
@@ -221,6 +223,7 @@ private struct ActiveWebTabView: View {
             if !store.isToolbarFocused && !store.isInlineVideoFullscreen && store.activeOverlay == .none {
                 CursorOverlayView(
                     position: store.cursorPosition,
+                    highlightRect: store.cursorHighlightRect,
                     mode: store.cursorMode,
                     hoverKind: store.cursorHoverKind,
                     clickPulse: store.cursorClickPulse
@@ -253,6 +256,56 @@ private struct ActiveWebTabView: View {
     }
 }
 
+/// Non-focusable read-only status strip shown while browsing the webpage.
+/// Guarantees tvOS Focus Engine NEVER steals Select or D-pad arrows away from the webpage.
+private struct BrowserStatusStripView: View {
+    @ObservedObject var store: BrowserStore
+    @ObservedObject var tab: LiveBrowserTab
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                Image(systemName: tab.urlString.hasPrefix("https://") ? "lock.fill" : "globe")
+                    .font(.system(size: 17))
+                    .foregroundColor(tab.urlString.hasPrefix("https://") ? .green : .cyan)
+
+                Text(tab.title.isEmpty ? URLResolver.displayAddress(for: tab.urlString) : "\(tab.title) — \(URLResolver.displayAddress(for: tab.urlString))")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.92))
+                    .lineLimit(1)
+
+                Spacer()
+
+                Text("Tab \(store.tabs.count) · \(store.cursorMode.displayName)")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(.cyan)
+
+                Text("Bấm Play/Pause mở Thanh công cụ")
+                    .font(.system(size: 17))
+                    .foregroundColor(.white.opacity(0.65))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.08))
+                    .cornerRadius(8)
+            }
+            .padding(.horizontal, 28)
+            .frame(height: 52)
+            .background(Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.96))
+
+            GeometryReader { g in
+                Rectangle()
+                    .fill(Color.cyan)
+                    .frame(width: tab.isLoading ? max(40, g.size.width * CGFloat(tab.estimatedProgress)) : 0, height: 4)
+                    .animation(.easeOut(duration: 0.2), value: tab.estimatedProgress)
+            }
+            .frame(height: 4)
+            .background(Color.white.opacity(0.06))
+        }
+        .frame(height: 56)
+        .allowsHitTesting(false)
+    }
+}
+
 private struct BrowserTopBarView: View {
     @ObservedObject var store: BrowserStore
     @ObservedObject var tab: LiveBrowserTab
@@ -261,21 +314,30 @@ private struct BrowserTopBarView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button { store.goBack() } label: {
+                Button {
+                    store.goBack()
+                    store.isToolbarFocused = false
+                } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 20, weight: .bold))
                         .frame(width: 46, height: 46)
                 }
                 .disabled(!tab.canGoBack && tab.isHome)
 
-                Button { store.goForward() } label: {
+                Button {
+                    store.goForward()
+                    store.isToolbarFocused = false
+                } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 20, weight: .bold))
                         .frame(width: 46, height: 46)
                 }
                 .disabled(!tab.canGoForward)
 
-                Button { store.reloadOrStop() } label: {
+                Button {
+                    store.reloadOrStop()
+                    store.isToolbarFocused = false
+                } label: {
                     Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                         .font(.system(size: 20, weight: .bold))
                         .frame(width: 46, height: 46)
@@ -307,15 +369,18 @@ private struct BrowserTopBarView: View {
 
                 Button { store.toggleCursorMode() } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: store.cursorMode == .cursor ? "cursorarrow" : "scroll")
-                        Text(store.cursorMode == .cursor ? "Chuột" : "Cuộn")
+                        Image(systemName: store.cursorMode == .smart ? "dot.scope" : (store.cursorMode == .cursor ? "cursorarrow" : "scroll"))
+                        Text(store.cursorMode.displayName)
                             .font(.system(size: 18, weight: .semibold))
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 46)
                 }
 
-                Button { store.triggerFullscreenVideo() } label: {
+                Button {
+                    store.isToolbarFocused = false
+                    store.triggerFullscreenVideo()
+                } label: {
                     Image(systemName: "play.rectangle.fill")
                         .font(.system(size: 20))
                         .frame(width: 46, height: 46)
@@ -379,10 +444,20 @@ private struct BrowserTopBarView: View {
             .background(Color.white.opacity(0.06))
         }
         .frame(height: 88)
-        .allowsHitTesting(store.isToolbarFocused)
         .focusSection()
-        .onChange(of: store.isToolbarFocused) { _, focused in
-            omniboxFocused = focused
+        .onAppear {
+            omniboxFocused = true
+        }
+        .onExitCommand {
+            store.isToolbarFocused = false
+        }
+        .onPlayPauseCommand {
+            store.isToolbarFocused = false
+        }
+        .onMoveCommand { direction in
+            if direction == .down {
+                store.isToolbarFocused = false
+            }
         }
     }
 }

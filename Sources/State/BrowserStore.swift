@@ -83,8 +83,9 @@ final class BrowserStore: ObservableObject {
     @Published var history: [HistoryEntry] = []
     @Published var settings: BrowserSettings = BrowserSettings()
 
-    @Published var cursorMode: CursorMode = .cursor
+    @Published var cursorMode: CursorMode = .smart
     @Published var cursorPosition: CursorPoint = CursorPoint(x: 960, y: 540)
+    @Published var cursorHighlightRect: CGRect?
     @Published var cursorHoverKind: CursorHoverKind = .default
     @Published var cursorClickPulse: Int = 0
     @Published var isToolbarFocused: Bool = false
@@ -232,6 +233,7 @@ final class BrowserStore: ObservableObject {
         activeTabID = id
         activeOverlay = .none
         isToolbarFocused = false
+        cursorHighlightRect = nil
         persistSession()
     }
 
@@ -271,6 +273,8 @@ final class BrowserStore: ObservableObject {
         activeOverlay = .none
         isToolbarFocused = false
         isInlineVideoFullscreen = false
+        cursorHighlightRect = nil
+        cursorPosition = CursorPoint(x: Double(viewportSize.width) * 0.5, y: 200)
 
         let targetTab: LiveBrowserTab
         if inNewTab {
@@ -313,6 +317,7 @@ final class BrowserStore: ObservableObject {
             return
         }
         if tab.canGoBack {
+            cursorHighlightRect = nil
             tab.engine.goBack()
         } else {
             goHome()
@@ -321,6 +326,7 @@ final class BrowserStore: ObservableObject {
 
     func goForward() {
         guard let tab = activeTab, !tab.isHome, tab.canGoForward else { return }
+        cursorHighlightRect = nil
         tab.engine.goForward()
     }
 
@@ -428,22 +434,91 @@ final class BrowserStore: ObservableObject {
         CursorViewport(
             width: Double(viewportSize.width),
             height: Double(viewportSize.height),
-            topInset: showTopBar ? 88 : 0,
+            topInset: showTopBar ? (isToolbarFocused ? 88 : 56) : 0,
             bottomInset: 0
         )
     }
 
     func toggleCursorMode() {
-        cursorMode = (cursorMode == .cursor) ? .scroll : .cursor
-        showToast(cursorMode == .cursor ? "Con trỏ chuột (Cursor Mode)" : "Cuộn trang (Scroll Mode)")
+        cursorMode = cursorMode.nextMode
+        cursorHighlightRect = nil
+        switch cursorMode {
+        case .smart:
+            showToast("Smart D-Pad · Lên/Xuống/Trái/Phải nhảy vào nút & cuộn trang")
+        case .cursor:
+            showToast("Chuột tự do · Vuốt hoặc bấm mũi tên để di con trỏ")
+        case .scroll:
+            showToast("Cuộn trang · Lên/Xuống để cuộn nhanh (Select để thoát)")
+        }
         syncTelemetrySnapshot()
     }
 
-    func moveCursor(deltaX: Double, deltaY: Double) {
-        guard let tab = activeTab, !tab.isHome, activeOverlay == .none else { return }
+    func setCursorMode(_ mode: CursorMode) {
+        cursorMode = mode
+        cursorHighlightRect = nil
+        syncTelemetrySnapshot()
+    }
+
+    func stepDirection(_ direction: SpatialDirection, continuous: Bool = false) {
+        guard let tab = activeTab, !tab.isHome, activeOverlay == .none, !isToolbarFocused else { return }
+
         if cursorMode == .scroll {
-            tab.engine.scrollBy(dx: CGFloat(deltaX * 2.5), dy: CGFloat(deltaY * 2.5))
+            let step: CGFloat = continuous ? 52 : 340
+            let dx: CGFloat = (direction == .left ? -step : (direction == .right ? step : 0))
+            let dy: CGFloat = (direction == .up ? -step : (direction == .down ? step : 0))
+            tab.engine.scrollBy(dx: dx, dy: dy, at: webViewPoint(fromScreenPoint: cursorPosition))
             return
+        }
+
+        if cursorMode == .cursor || continuous {
+            cursorHighlightRect = nil
+            let step: Double = continuous ? 20 : 64
+            let dx = (direction == .left ? -step : (direction == .right ? step : 0))
+            let dy = (direction == .up ? -step : (direction == .down ? step : 0))
+            moveCursor(deltaX: dx, deltaY: dy, clearHighlight: true)
+            return
+        }
+
+        let webPt = webViewPoint(fromScreenPoint: cursorPosition)
+        tab.engine.spatialNavigate(direction: direction, from: webPt) { [weak self] nav in
+            Task { @MainActor in
+                guard let self else { return }
+                let topOffset = self.showTopBar ? (self.isToolbarFocused ? 88.0 : 56.0) : 0.0
+                if nav.found {
+                    self.cursorPosition = CursorPoint(
+                        x: min(max(8, Double(nav.targetPoint.x)), Double(self.viewportSize.width) - 8),
+                        y: min(max(topOffset + 8, Double(nav.targetPoint.y) + topOffset), Double(self.viewportSize.height) - 8)
+                    )
+                    if let rect = nav.highlightRect {
+                        self.cursorHighlightRect = CGRect(
+                            x: rect.origin.x,
+                            y: rect.origin.y + topOffset,
+                            width: rect.width,
+                            height: rect.height
+                        )
+                    } else {
+                        self.cursorHighlightRect = nil
+                    }
+                    self.cursorHoverKind = nav.hoverKind
+                } else {
+                    self.cursorHighlightRect = nil
+                    if !nav.scrolled && (direction == .left || direction == .right) {
+                        let nudge = (direction == .left) ? -120.0 : 120.0
+                        self.moveCursor(deltaX: nudge, deltaY: 0, clearHighlight: true)
+                    }
+                }
+            }
+        }
+    }
+
+    func moveCursor(deltaX: Double, deltaY: Double, clearHighlight: Bool = true) {
+        guard let tab = activeTab, !tab.isHome, activeOverlay == .none, !isToolbarFocused else { return }
+        if cursorMode == .scroll {
+            tab.engine.scrollBy(dx: CGFloat(deltaX * 2.5), dy: CGFloat(deltaY * 2.5), at: webViewPoint(fromScreenPoint: cursorPosition))
+            return
+        }
+        if clearHighlight {
+            cursorHighlightRect = nil
         }
 
         let vp = currentCursorViewport()
@@ -456,11 +531,11 @@ final class BrowserStore: ObservableObject {
         )
         cursorPosition = step.position
 
+        let webPoint = webViewPoint(fromScreenPoint: step.position)
         if abs(step.autoScrollDeltaX) > 0.5 || abs(step.autoScrollDeltaY) > 0.5 {
-            tab.engine.scrollBy(dx: CGFloat(step.autoScrollDeltaX), dy: CGFloat(step.autoScrollDeltaY))
+            tab.engine.scrollBy(dx: CGFloat(step.autoScrollDeltaX), dy: CGFloat(step.autoScrollDeltaY), at: webPoint)
         }
 
-        let webPoint = webViewPoint(fromScreenPoint: step.position)
         tab.engine.hoverAt(point: webPoint) { [weak self] kind in
             Task { @MainActor in
                 self?.cursorHoverKind = kind
@@ -470,7 +545,8 @@ final class BrowserStore: ObservableObject {
 
     func scrollActivePage(dx: Double, dy: Double) {
         guard let tab = activeTab, !tab.isHome else { return }
-        tab.engine.scrollBy(dx: CGFloat(dx), dy: CGFloat(dy))
+        cursorHighlightRect = nil
+        tab.engine.scrollBy(dx: CGFloat(dx), dy: CGFloat(dy), at: webViewPoint(fromScreenPoint: cursorPosition))
     }
 
     func clickAtCursor() {
@@ -507,7 +583,7 @@ final class BrowserStore: ObservableObject {
     }
 
     private func webViewPoint(fromScreenPoint point: CursorPoint) -> CGPoint {
-        let topOffset = showTopBar ? 88.0 : 0.0
+        let topOffset = showTopBar ? (isToolbarFocused ? 88.0 : 56.0) : 0.0
         return CGPoint(x: point.x, y: max(0, point.y - topOffset))
     }
 
@@ -675,6 +751,9 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
         tab.isLoading = false
         tab.estimatedProgress = 1.0
         tab.lastErrorMessage = nil
+        if tab.id == activeTabID {
+            cursorHighlightRect = nil
+        }
         if let urlStr = url?.absoluteString, !urlStr.isEmpty, urlStr != "about:blank" {
             tab.urlString = urlStr
             let cleanTitle = (title?.isEmpty == false) ? title! : URLResolver.displayAddress(for: urlStr)
@@ -798,6 +877,16 @@ extension BrowserStore: iPhoneRemoteDelegate {
         case "toggleCursorMode": toggleCursorMode()
         case "fullscreenVideo": triggerFullscreenVideo()
         case "newTab": _ = createNewTab()
+        case "dpadUp": stepDirection(.up)
+        case "dpadDown": stepDirection(.down)
+        case "dpadLeft": stepDirection(.left)
+        case "dpadRight": stepDirection(.right)
+        case "dpadSelect":
+            if cursorMode == .scroll {
+                setCursorMode(.smart)
+            } else {
+                clickAtCursor()
+            }
         case "selectTab":
             if let raw = payload["tabID"] as? String, let id = UUID(uuidString: raw) {
                 selectTab(id: id)
@@ -814,10 +903,10 @@ extension BrowserStore: iPhoneRemoteDelegate {
     }
 
     func remoteTrackpadMove(dx: Double, dy: Double) {
-        if cursorMode != .cursor {
+        if cursorMode == .scroll {
             cursorMode = .cursor
         }
-        moveCursor(deltaX: dx, deltaY: dy)
+        moveCursor(deltaX: dx, deltaY: dy, clearHighlight: true)
     }
 
     func remoteTrackpadScroll(dx: Double, dy: Double) {

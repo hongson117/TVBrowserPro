@@ -64,6 +64,9 @@ final class TVBrowserCoreTests: XCTestCase {
             viewport: viewport
         )
         XCTAssertEqual(nanMove.position, center)
+        XCTAssertEqual(CursorMode.smart.nextMode, .cursor)
+        XCTAssertEqual(CursorMode.cursor.nextMode, .scroll)
+        XCTAssertEqual(CursorMode.scroll.nextMode, .smart)
     }
 
     func testPersistenceStoreRoundTrip() throws {

@@ -3,8 +3,8 @@ import SwiftUI
 import TVBrowserCore
 import UIKit
 
-/// Hosts the active tab's private WKWebView and captures Siri Remote touchpad, D-pad, Select,
-/// Play/Pause, Menu, and optional Bluetooth GameController input for smooth Cursor & Scroll control.
+/// Hosts the active tab's private WKWebView and holds tvOS Focus Engine ownership whenever
+/// the user is browsing a webpage (so Select / D-pad arrows never leak to the Top Bar).
 struct WebKitCanvasView: UIViewControllerRepresentable {
     let webView: UIView
     let isInteractive: Bool
@@ -13,40 +13,55 @@ struct WebKitCanvasView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> TVBPWebSurfaceViewController {
         let vc = TVBPWebSurfaceViewController()
         vc.store = store
+        vc.setInputActive(isInteractive)
         vc.mountWebView(webView)
         return vc
     }
 
     func updateUIViewController(_ uiViewController: TVBPWebSurfaceViewController, context: Context) {
         uiViewController.store = store
-        uiViewController.isInputActive = isInteractive
+        uiViewController.setInputActive(isInteractive)
         uiViewController.mountWebView(webView)
     }
 }
 
+final class TVBPFocusableHostView: UIView {
+    var allowsFocus: Bool = true
+    override var canBecomeFocused: Bool { allowsFocus }
+}
+
 final class TVBPWebSurfaceViewController: UIViewController {
     weak var store: BrowserStore?
-    var isInputActive: Bool = true
+    private(set) var isInputActive: Bool = true
 
+    private let focusHostView = TVBPFocusableHostView()
     private weak var mountedWebView: UIView?
     private var lastPanTranslation: CGPoint = .zero
-    private var lastSelectTimestamp: TimeInterval = 0
-    private var heldArrowDirection: CGVector = .zero
+    private var panDragUnlocked: Bool = false
+    private var heldDirection: SpatialDirection?
+    private var holdTickCount: Int = 0
     private var inputDisplayTimer: Timer?
     private var activeController: GCController?
 
     override var canBecomeFirstResponder: Bool { true }
+    override var preferredFocusEnvironments: [UIPreferredFocusEnvironment] {
+        isInputActive ? [focusHostView] : []
+    }
+
+    override func loadView() {
+        focusHostView.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1.0)
+        view = focusHostView
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1.0)
         setupGestures()
         setupControllerObservers()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        becomeFirstResponder()
+        claimFocusIfActive()
         startInputLoop()
     }
 
@@ -61,14 +76,38 @@ final class TVBPWebSurfaceViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
     }
 
+    func setInputActive(_ active: Bool) {
+        let changed = (isInputActive != active)
+        isInputActive = active
+        focusHostView.allowsFocus = active
+        if !active {
+            heldDirection = nil
+        }
+        if changed && active {
+            claimFocusIfActive()
+        }
+    }
+
+    private func claimFocusIfActive() {
+        guard isInputActive else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isInputActive else { return }
+            self.becomeFirstResponder()
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+    }
+
     func mountWebView(_ newWebView: UIView) {
         guard mountedWebView !== newWebView else { return }
         mountedWebView?.removeFromSuperview()
         newWebView.removeFromSuperview()
         newWebView.frame = view.bounds
         newWebView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        newWebView.isUserInteractionEnabled = false
         view.insertSubview(newWebView, at: 0)
         mountedWebView = newWebView
+        claimFocusIfActive()
     }
 
     private func setupGestures() {
@@ -97,51 +136,54 @@ final class TVBPWebSurfaceViewController: UIViewController {
         switch gesture.state {
         case .began:
             lastPanTranslation = translation
+            panDragUnlocked = false
         case .changed:
-            let dx = Double(translation.x - lastPanTranslation.x) * 1.15
-            let dy = Double(translation.y - lastPanTranslation.y) * 1.15
-            lastPanTranslation = translation
-            Task { @MainActor in
-                store.moveCursor(deltaX: dx, deltaY: dy)
+            // Deadzone prevents resting thumb before Select/D-pad click from nudging cursor off target.
+            if !panDragUnlocked {
+                if hypot(translation.x, translation.y) < 14.0 {
+                    return
+                }
+                panDragUnlocked = true
+                lastPanTranslation = translation
+                return
             }
+            let rawDX = Double(translation.x - lastPanTranslation.x)
+            let rawDY = Double(translation.y - lastPanTranslation.y)
+            guard hypot(rawDX, rawDY) >= 1.5 else { return }
+            lastPanTranslation = translation
+            store.moveCursor(deltaX: rawDX * 2.4, deltaY: rawDY * 2.4, clearHighlight: true)
         default:
             lastPanTranslation = .zero
+            panDragUnlocked = false
         }
     }
 
     @objc private func handlePlayPauseTap() {
-        guard isInputActive, let store else { return }
-        Task { @MainActor in
-            if store.isInlineVideoFullscreen {
-                store.controlInlineVideo("togglePlay")
-            } else {
-                store.showTopBar = true
-                store.isToolbarFocused.toggle()
-            }
+        guard let store else { return }
+        if store.isInlineVideoFullscreen {
+            store.controlInlineVideo("togglePlay")
+        } else if store.activeOverlay == .none {
+            store.isToolbarFocused.toggle()
         }
     }
 
     @objc private func handlePlayPauseLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, isInputActive, let store else { return }
-        Task { @MainActor in
-            store.triggerFullscreenVideo(atScreenPoint: store.cursorPosition)
-        }
+        store.triggerFullscreenVideo(atScreenPoint: store.cursorPosition)
     }
 
     @objc private func handleMenuTap() {
-        guard isInputActive, let store else { return }
-        Task { @MainActor in
-            if store.activeOverlay != .none {
-                store.activeOverlay = .none
-            } else if store.isInlineVideoFullscreen {
-                store.exitInlineVideoIfNeeded()
-            } else if store.isToolbarFocused {
-                store.isToolbarFocused = false
-            } else if store.cursorMode == .scroll {
-                store.toggleCursorMode()
-            } else {
-                store.goBack()
-            }
+        guard let store else { return }
+        if store.activeOverlay != .none {
+            store.activeOverlay = .none
+        } else if store.isInlineVideoFullscreen {
+            store.exitInlineVideoIfNeeded()
+        } else if store.isToolbarFocused {
+            store.isToolbarFocused = false
+        } else if store.cursorMode == .scroll {
+            store.setCursorMode(.smart)
+        } else {
+            store.goBack()
         }
     }
 
@@ -155,34 +197,31 @@ final class TVBPWebSurfaceViewController: UIViewController {
         for press in presses {
             switch press.type {
             case .upArrow:
-                if store.cursorMode == .cursor && store.cursorPosition.y <= (store.showTopBar ? 98 : 14) {
-                    Task { @MainActor in
-                        store.showTopBar = true
-                        store.isToolbarFocused = true
-                    }
-                } else {
-                    heldArrowDirection = CGVector(dx: 0, dy: -1)
-                    stepArrowInput(direction: heldArrowDirection)
-                }
+                heldDirection = .up
+                holdTickCount = 0
+                store.stepDirection(.up, continuous: false)
                 handled = true
             case .downArrow:
-                heldArrowDirection = CGVector(dx: 0, dy: 1)
-                stepArrowInput(direction: heldArrowDirection)
+                heldDirection = .down
+                holdTickCount = 0
+                store.stepDirection(.down, continuous: false)
                 handled = true
             case .leftArrow:
                 if store.isInlineVideoFullscreen {
-                    Task { @MainActor in store.controlInlineVideo("seekBackward") }
+                    store.controlInlineVideo("seekBackward")
                 } else {
-                    heldArrowDirection = CGVector(dx: -1, dy: 0)
-                    stepArrowInput(direction: heldArrowDirection)
+                    heldDirection = .left
+                    holdTickCount = 0
+                    store.stepDirection(.left, continuous: false)
                 }
                 handled = true
             case .rightArrow:
                 if store.isInlineVideoFullscreen {
-                    Task { @MainActor in store.controlInlineVideo("seekForward") }
+                    store.controlInlineVideo("seekForward")
                 } else {
-                    heldArrowDirection = CGVector(dx: 1, dy: 0)
-                    stepArrowInput(direction: heldArrowDirection)
+                    heldDirection = .right
+                    holdTickCount = 0
+                    store.stepDirection(.right, continuous: false)
                 }
                 handled = true
             case .select:
@@ -206,24 +245,16 @@ final class TVBPWebSurfaceViewController: UIViewController {
         for press in presses {
             switch press.type {
             case .upArrow, .downArrow, .leftArrow, .rightArrow:
-                heldArrowDirection = .zero
+                heldDirection = nil
+                holdTickCount = 0
                 handled = true
             case .select:
-                let now = ProcessInfo.processInfo.systemUptime
-                if now - lastSelectTimestamp < 0.34 {
-                    lastSelectTimestamp = 0
-                    Task { @MainActor in
-                        store.toggleCursorMode()
-                    }
+                // Always click the active webpage target; never toggle away or jump to toolbar.
+                if store.cursorMode == .scroll {
+                    store.setCursorMode(.smart)
+                    store.showToast("Đã bật lại Smart D-Pad · Bấm Select để nhấn")
                 } else {
-                    lastSelectTimestamp = now
-                    Task { @MainActor in
-                        if store.cursorMode == .scroll {
-                            store.toggleCursorMode()
-                        } else {
-                            store.clickAtCursor()
-                        }
-                    }
+                    store.clickAtCursor()
                 }
                 handled = true
             default:
@@ -236,21 +267,9 @@ final class TVBPWebSurfaceViewController: UIViewController {
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        heldArrowDirection = .zero
+        heldDirection = nil
+        holdTickCount = 0
         super.pressesCancelled(presses, with: event)
-    }
-
-    private func stepArrowInput(direction: CGVector) {
-        guard let store else { return }
-        let stepX = Double(direction.dx) * (store.cursorMode == .scroll ? 110.0 : 22.0)
-        let stepY = Double(direction.dy) * (store.cursorMode == .scroll ? 140.0 : 22.0)
-        Task { @MainActor in
-            if store.cursorMode == .scroll {
-                store.scrollActivePage(dx: stepX, dy: stepY)
-            } else {
-                store.moveCursor(deltaX: stepX, deltaY: stepY)
-            }
-        }
     }
 
     private func setupControllerObservers() {
@@ -276,35 +295,29 @@ final class TVBPWebSurfaceViewController: UIViewController {
     private func startInputLoop() {
         inputDisplayTimer?.invalidate()
         inputDisplayTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            guard let self, self.isInputActive, let store = self.store else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.isInputActive, let store = self.store else { return }
 
-            if self.heldArrowDirection != .zero {
-                let dir = self.heldArrowDirection
-                Task { @MainActor in
-                    let speed = (store.cursorMode == .scroll) ? 18.0 : 12.0
-                    let dx = Double(dir.dx) * speed
-                    let dy = Double(dir.dy) * speed
-                    if store.cursorMode == .scroll {
-                        store.scrollActivePage(dx: dx * 1.4, dy: dy * 1.4)
-                    } else {
-                        store.moveCursor(deltaX: dx, deltaY: dy)
+                if let dir = self.heldDirection {
+                    self.holdTickCount += 1
+                    // Small initial delay (~0.25s) so single D-pad taps do clean Smart D-Pad hops;
+                    // holding the arrow button scrolls/sweeps continuously.
+                    if self.holdTickCount > 15 {
+                        store.stepDirection(dir, continuous: true)
                     }
+                } else {
+                    self.holdTickCount = 0
                 }
-            }
 
-            // Support optional Bluetooth game controller left thumbstick for effortless cursor control.
-            if let pad = self.activeController?.extendedGamepad {
-                let lx = Double(pad.leftThumbstick.xAxis.value)
-                let ly = Double(-pad.leftThumbstick.yAxis.value)
-                if abs(lx) > 0.14 || abs(ly) > 0.14 {
-                    Task { @MainActor in
-                        store.moveCursor(deltaX: lx * 16.0, deltaY: ly * 16.0)
+                if let pad = self.activeController?.extendedGamepad {
+                    let lx = Double(pad.leftThumbstick.xAxis.value)
+                    let ly = Double(-pad.leftThumbstick.yAxis.value)
+                    if abs(lx) > 0.14 || abs(ly) > 0.14 {
+                        store.moveCursor(deltaX: lx * 18.0, deltaY: ly * 18.0, clearHighlight: true)
                     }
-                }
-                let ry = Double(-pad.rightThumbstick.yAxis.value)
-                if abs(ry) > 0.18 {
-                    Task { @MainActor in
-                        store.scrollActivePage(dx: 0, dy: ry * 24.0)
+                    let ry = Double(-pad.rightThumbstick.yAxis.value)
+                    if abs(ry) > 0.18 {
+                        store.scrollActivePage(dx: 0, dy: ry * 26.0)
                     }
                 }
             }
@@ -312,9 +325,10 @@ final class TVBPWebSurfaceViewController: UIViewController {
     }
 }
 
-/// Renders the virtual mouse cursor (arrow, pointer hand, text I-beam) and compact mode indicator pill.
+/// Renders the Smart D-Pad element highlight box, the virtual mouse pointer, and a compact mode HUD.
 struct CursorOverlayView: View {
     let position: CursorPoint
+    let highlightRect: CGRect?
     let mode: CursorMode
     let hoverKind: CursorHoverKind
     let clickPulse: Int
@@ -324,17 +338,30 @@ struct CursorOverlayView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if mode == .cursor {
+            if mode == .smart, let rect = highlightRect, rect.width > 4, rect.height > 4 {
+                RoundedRectangle(cornerRadius: min(12, max(4, min(rect.width, rect.height) * 0.18)))
+                    .stroke(Color.cyan, lineWidth: 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: min(12, max(4, min(rect.width, rect.height) * 0.18)))
+                            .fill(Color.cyan.opacity(0.14))
+                    )
+                    .frame(width: rect.width + 8, height: rect.height + 8)
+                    .position(x: rect.midX, y: rect.midY)
+                    .shadow(color: .cyan.opacity(0.55), radius: 8)
+                    .animation(.easeOut(duration: 0.12), value: rect)
+            }
+
+            if mode != .scroll {
                 Circle()
-                    .stroke(Color.cyan.opacity(0.85), lineWidth: 3)
-                    .frame(width: 44, height: 44)
+                    .stroke(Color.cyan.opacity(0.9), lineWidth: 3)
+                    .frame(width: 46, height: 46)
                     .scaleEffect(rippleScale)
                     .opacity(rippleOpacity)
                     .position(x: position.x, y: position.y)
 
                 cursorGlyph
                     .position(x: position.x + 8, y: position.y + 10)
-                    .shadow(color: .black.opacity(0.7), radius: 5, x: 0, y: 2)
+                    .shadow(color: .black.opacity(0.8), radius: 5, x: 0, y: 2)
             }
 
             VStack {
@@ -342,15 +369,15 @@ struct CursorOverlayView: View {
                 HStack {
                     Spacer()
                     HStack(spacing: 10) {
-                        Image(systemName: mode == .cursor ? "cursorarrow" : "arrow.up.and.down.circle.fill")
-                            .foregroundColor(mode == .cursor ? .cyan : .orange)
-                        Text(mode == .cursor ? "Cursor · Click đúp Select đổi Cuộn · Giữ Play mở Video Full" : "Scroll Mode · Bấm Menu/Select để bật lại Con trỏ")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundColor(.white.opacity(0.9))
+                        Image(systemName: modeIcon)
+                            .foregroundColor(modeColor)
+                        Text(modeHint)
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundColor(.white.opacity(0.92))
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.68))
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.70))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14)
                             .stroke(Color.white.opacity(0.14), lineWidth: 1)
@@ -369,6 +396,30 @@ struct CursorOverlayView: View {
                 rippleScale = 1.65
                 rippleOpacity = 0.0
             }
+        }
+    }
+
+    private var modeIcon: String {
+        switch mode {
+        case .smart: return "dot.scope"
+        case .cursor: return "cursorarrow"
+        case .scroll: return "arrow.up.and.down.circle.fill"
+        }
+    }
+
+    private var modeColor: Color {
+        switch mode {
+        case .smart: return .cyan
+        case .cursor: return .green
+        case .scroll: return .orange
+        }
+    }
+
+    private var modeHint: String {
+        switch mode {
+        case .smart: return "Smart D-Pad · Mũi tên: Chọn nút/Cuộn · Select: Nhấn · Play/Pause: Thanh công cụ"
+        case .cursor: return "Chuột tự do · Vuốt/Mũi tên: Di chuyển · Select: Nhấn · Play/Pause: Thanh công cụ"
+        case .scroll: return "Cuộn trang · Mũi tên: Cuộn · Select/Menu: Quay lại chọn nút"
         }
     }
 

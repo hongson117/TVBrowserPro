@@ -83,10 +83,21 @@ enum iPhoneRemoteWebUI {
             <div id="trackpad">
               <div class="hint">Vuốt để di chuyển con trỏ · Chạm để Click · Chạm đúp để Video Fullscreen</div>
             </div>
+            <div class="grid3" style="margin-top:10px;">
+              <div></div>
+              <button id="btn-dpad-up">▲ Lên</button>
+              <div></div>
+              <button id="btn-dpad-left">◄ Trái</button>
+              <button class="primary" id="btn-dpad-ok">Select (Nhấn)</button>
+              <button id="btn-dpad-right">Phải ►</button>
+              <div></div>
+              <button id="btn-dpad-down">▼ Xuống</button>
+              <div></div>
+            </div>
             <div class="grid4">
               <button id="btn-scroll-up">Cuộn lên</button>
               <button id="btn-scroll-down">Cuộn xuống</button>
-              <button id="btn-toggle-mode">Cursor/Scroll</button>
+              <button id="btn-toggle-mode">Đổi chế độ</button>
               <button id="btn-video-fs">Video Full</button>
             </div>
             <div class="grid4">
@@ -204,6 +215,11 @@ enum iPhoneRemoteWebUI {
             document.getElementById('btn-check-update').onclick = () => postJSON('/api/action', { action: 'checkUpdate' });
             document.getElementById('btn-scroll-up').onclick = () => sendTrackpad({ type: 'scroll', dx: 0, dy: -260 });
             document.getElementById('btn-scroll-down').onclick = () => sendTrackpad({ type: 'scroll', dx: 0, dy: 260 });
+            document.getElementById('btn-dpad-up').onclick = () => postJSON('/api/action', { action: 'dpadUp' });
+            document.getElementById('btn-dpad-down').onclick = () => postJSON('/api/action', { action: 'dpadDown' });
+            document.getElementById('btn-dpad-left').onclick = () => postJSON('/api/action', { action: 'dpadLeft' });
+            document.getElementById('btn-dpad-right').onclick = () => postJSON('/api/action', { action: 'dpadRight' });
+            document.getElementById('btn-dpad-ok').onclick = () => postJSON('/api/action', { action: 'dpadSelect' });
 
             document.getElementById('btn-send-text').onclick = () => {
               postJSON('/api/input', { text: document.getElementById('field-text').value, fieldID: currentFieldID, submit: false });
