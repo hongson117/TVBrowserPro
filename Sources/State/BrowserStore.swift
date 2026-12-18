@@ -106,6 +106,8 @@ final class BrowserStore: ObservableObject {
     private let telemetryCache = TelemetrySnapshotCache()
     private var adBlocker = AdBlockEngine()
     private var toastClearTask: Task<Void, Never>?
+    private var lastUserClickUptime: TimeInterval = 0
+    private var suppressFocusinKeyboardUntil: TimeInterval = 0
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -552,6 +554,7 @@ final class BrowserStore: ObservableObject {
     func clickAtCursor() {
         guard let tab = activeTab, !tab.isHome, activeOverlay == .none else { return }
         cursorClickPulse &+= 1
+        lastUserClickUptime = ProcessInfo.processInfo.systemUptime
         let webPoint = webViewPoint(fromScreenPoint: cursorPosition)
         TVBPLogger.shared.debug("INPUT", "Cursor click at web=(\(Int(webPoint.x)),\(Int(webPoint.y)))")
 
@@ -559,9 +562,62 @@ final class BrowserStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if result.isTextInput, let state = result.inputState {
-                    self.activeInputState = state
-                    self.activeOverlay = .webTextInput
+                    self.presentNativeWebInputKeyboard(for: state)
                 }
+            }
+        }
+    }
+
+    /// Directly opens Apple TV's default full-screen keyboard (auto-triggering iPhone Continuity Keyboard)
+    /// for entering a URL or Google search query.
+    func presentNativeOmniboxKeyboard(inNewTab: Bool = false) {
+        activeOverlay = .none
+        isToolbarFocused = false
+        let initial = (activeTab?.isHome == false) ? (activeTab?.urlString ?? "") : ""
+        NativeTVKeyboardPresenter.shared.present(
+            title: "Nhập địa chỉ web hoặc tìm với \(settings.searchEngine.displayName)",
+            placeholder: "Ví dụ: youtube.com hoặc từ khóa Google...",
+            initialText: initial,
+            mode: .urlOrSearch
+        ) { [weak self] text, didSubmit, cancelled in
+            Task { @MainActor in
+                guard let self else { return }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if didSubmit && !trimmed.isEmpty {
+                    self.openInput(trimmed, inNewTab: inNewTab)
+                } else if !cancelled && !trimmed.isEmpty && trimmed != initial {
+                    self.openInput(trimmed, inNewTab: inNewTab)
+                }
+            }
+        }
+    }
+
+    /// Directly opens Apple TV's default full-screen keyboard (auto-triggering iPhone Continuity Keyboard)
+    /// for an active `<input>` / `<textarea>` / `contenteditable` field inside the webpage.
+    func presentNativeWebInputKeyboard(for state: ActiveInputState) {
+        activeInputState = state
+        activeOverlay = .none
+        isToolbarFocused = false
+        let now = ProcessInfo.processInfo.systemUptime
+        suppressFocusinKeyboardUntil = now + 1.5
+
+        let fieldTitle = state.placeholder.isEmpty ? "Nhập nội dung" : state.placeholder
+        let isMultiline = (state.inputType.lowercased() == "textarea")
+
+        NativeTVKeyboardPresenter.shared.present(
+            title: fieldTitle,
+            placeholder: fieldTitle,
+            initialText: state.value,
+            mode: .webInput(inputType: state.inputType)
+        ) { [weak self] text, didSubmit, cancelled in
+            Task { @MainActor in
+                guard let self else { return }
+                self.suppressFocusinKeyboardUntil = ProcessInfo.processInfo.systemUptime + 1.2
+                if cancelled && !didSubmit {
+                    return
+                }
+                let shouldSubmit = didSubmit && !isMultiline
+                self.submitWebInput(text: text, fieldID: state.fieldID, submit: shouldSubmit)
             }
         }
     }
@@ -569,6 +625,7 @@ final class BrowserStore: ObservableObject {
     func submitWebInput(text: String, fieldID: String?, submit: Bool) {
         guard let tab = activeTab else { return }
         activeInputState.value = text
+        suppressFocusinKeyboardUntil = ProcessInfo.processInfo.systemUptime + 1.0
         tab.engine.setInputValue(text, fieldID: fieldID ?? activeInputState.fieldID, submit: submit) { [weak self] ok in
             Task { @MainActor in
                 if !ok {
@@ -808,6 +865,17 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
     func engine(_ engine: BrowserEngineAdapter, didUpdateFocusedInput state: ActiveInputState) {
         guard let tab = tabs.first(where: { ($0.engine as AnyObject) === (engine as AnyObject) }), tab.id == activeTabID else { return }
         activeInputState = state
+
+        // Catch sites (YouTube, Google, React SPAs) that focus an <input> asynchronously right after user click.
+        let now = ProcessInfo.processInfo.systemUptime
+        if state.isFocused
+            && activeOverlay == .none
+            && !isToolbarFocused
+            && !NativeTVKeyboardPresenter.shared.isPresenting
+            && (now - lastUserClickUptime) <= 1.25
+            && now >= suppressFocusinKeyboardUntil {
+            presentNativeWebInputKeyboard(for: state)
+        }
     }
 
     func engine(_ engine: BrowserEngineAdapter, didReceiveJSLog level: LogLevel, message: String, url: String) {

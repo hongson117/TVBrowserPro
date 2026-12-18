@@ -29,6 +29,9 @@ struct OmniboxModalView: View {
             }
 
             HStack(spacing: 18) {
+                Button("Bàn phím Apple TV / iPhone") {
+                    store.presentNativeOmniboxKeyboard(inNewTab: false)
+                }
                 TextField("Ví dụ: youtube.com hoặc từ khóa Google...", text: $inputText)
                     .font(.system(size: 26))
                     .onSubmit {

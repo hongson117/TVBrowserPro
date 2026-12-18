@@ -120,7 +120,7 @@ struct HomeScreenView: View {
     private var searchHeroSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             Button {
-                store.activeOverlay = .omnibox
+                store.presentNativeOmniboxKeyboard(inNewTab: false)
             } label: {
                 HStack(spacing: 18) {
                     Image(systemName: "magnifyingglass")
@@ -130,7 +130,7 @@ struct HomeScreenView: View {
                         .font(.system(size: 26, weight: .medium))
                         .foregroundColor(.white.opacity(0.85))
                     Spacer()
-                    Text("Nhấn Select")
+                    Text("Bàn phím Apple TV / iPhone")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundColor(.cyan)
                         .padding(.horizontal, 16)
@@ -144,6 +144,15 @@ struct HomeScreenView: View {
             }
 
             HStack(spacing: 16) {
+                Button {
+                    store.activeOverlay = .omnibox
+                } label: {
+                    Label("Mở nhanh & Gợi ý", systemImage: "sparkles")
+                        .font(.system(size: 20, weight: .medium))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                }
+
                 Button {
                     store.activeOverlay = .bookmarksHistory
                 } label: {

@@ -242,11 +242,13 @@ enum TVBPInjectedScripts {
             }
         });
 
-        // 3. Focused text-input tracker for iPhone Keyboard sync
+        // 3. Focused text-input tracker for native tvOS Keyboard & iPhone Keyboard sync
         function isEditableInput(el) {
             if (!el) return false;
             var tag = (el.tagName || '').toUpperCase();
             if (tag === 'TEXTAREA' || el.isContentEditable) return true;
+            var role = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
+            if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
             if (tag === 'INPUT') {
                 var type = (el.getAttribute('type') || 'text').toLowerCase();
                 return ['button', 'submit', 'checkbox', 'radio', 'image', 'reset', 'file', 'hidden', 'range', 'color'].indexOf(type) === -1;
@@ -384,6 +386,8 @@ enum TVBPInjectedScripts {
                 if (!node) return false;
                 var tag = (node.tagName || '').toUpperCase();
                 if (tag === 'TEXTAREA' || node.isContentEditable) return true;
+                var role = (node.getAttribute && node.getAttribute('role') || '').toLowerCase();
+                if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
                 if (tag === 'INPUT') {
                     var type = (node.getAttribute('type') || 'text').toLowerCase();
                     return ['button', 'submit', 'checkbox', 'radio', 'image', 'reset', 'file', 'hidden'].indexOf(type) === -1;
@@ -391,7 +395,38 @@ enum TVBPInjectedScripts {
                 return false;
             }
 
-            var selector = 'a, button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [tabindex]:not([tabindex="-1"]), label, summary, video, [onclick]';
+            function findEditableAround(node) {
+                if (!node) return null;
+                if (isEditable(node)) return node;
+                // Check <label for="id"> pointing to an input
+                var lbl = node.closest && node.closest('label');
+                if (lbl && lbl.htmlFor) {
+                    var linked = document.getElementById(lbl.htmlFor);
+                    if (isEditable(linked)) return linked;
+                }
+                // Check ancestor input wrapper (Google/YouTube/Facebook search box divs)
+                var cur = node.parentElement;
+                for (var depth = 0; depth < 3 && cur && cur !== document.body; depth++) {
+                    if (isEditable(cur)) return cur;
+                    if (cur.querySelector) {
+                        var inner = cur.querySelector('input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"], [role="textbox"], [role="searchbox"]');
+                        if (inner) {
+                            var ir = inner.getBoundingClientRect();
+                            if (ir.width > 20 && ir.height > 12 && x >= ir.left - 36 && x <= ir.right + 36 && y >= ir.top - 24 && y <= ir.bottom + 24) {
+                                return inner;
+                            }
+                        }
+                    }
+                    cur = cur.parentElement;
+                }
+                if (node.querySelector) {
+                    var child = node.querySelector('input:not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea, [contenteditable="true"], [role="textbox"], [role="searchbox"]');
+                    if (child && isEditable(child)) return child;
+                }
+                return null;
+            }
+
+            var selector = 'a, button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="textbox"], [role="searchbox"], [role="combobox"], [tabindex]:not([tabindex="-1"]), label, summary, video, [onclick]';
             var target = null;
             if (window.__tvbpFocusedNode && document.contains(window.__tvbpFocusedNode)) {
                 var fr = window.__tvbpFocusedNode.getBoundingClientRect();
@@ -401,6 +436,10 @@ enum TVBPInjectedScripts {
             }
             if (!target) {
                 target = (el.closest && el.closest(selector)) || el;
+            }
+            var preEditable = findEditableAround(target) || findEditableAround(el);
+            if (preEditable) {
+                target = preEditable;
             }
             if (typeof target.focus === 'function') {
                 try { target.focus(); } catch (e) {}
@@ -426,22 +465,27 @@ enum TVBPInjectedScripts {
                 } catch (e) {}
             }
 
-            var editable = isEditable(target) ? target : (isEditable(el) ? el : (isEditable(document.activeElement) ? document.activeElement : null));
-            var isVideo = (target.tagName === 'VIDEO') || (el.tagName === 'VIDEO') || !!(target.closest && target.closest('video'));
+            var editable = preEditable || findEditableAround(document.activeElement);
+            var isVideo = !editable && ((target.tagName === 'VIDEO') || (el.tagName === 'VIDEO') || !!(target.closest && target.closest('video')));
 
             if (editable) {
                 if (!editable.__tvbpFieldID) {
                     editable.__tvbpFieldID = 'f_' + Math.random().toString(36).slice(2, 10);
                 }
+                try { editable.focus(); } catch (e) {}
                 window.__tvbpFocusedInput = editable;
                 window.__tvbpFocusedFieldID = editable.__tvbpFieldID;
+                var detectedType = (editable.getAttribute && editable.getAttribute('type')) || (editable.tagName || 'text').toLowerCase();
+                if ((editable.getAttribute && editable.getAttribute('role') || '').toLowerCase() === 'searchbox') {
+                    detectedType = 'search';
+                }
                 return JSON.stringify({
                     isTextInput: true,
                     isVideo: false,
                     fieldID: editable.__tvbpFieldID,
                     value: String(editable.value !== undefined ? editable.value : (editable.innerText || '')),
-                    placeholder: String(editable.getAttribute('placeholder') || editable.getAttribute('aria-label') || ''),
-                    inputType: String(editable.getAttribute('type') || (editable.tagName || 'text').toLowerCase())
+                    placeholder: String(editable.getAttribute('placeholder') || editable.getAttribute('aria-label') || editable.getAttribute('title') || editable.name || ''),
+                    inputType: String(detectedType)
                 });
             }
 
@@ -510,7 +554,7 @@ enum TVBPInjectedScripts {
             }
 
             function collectCandidates() {
-                var sel = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [tabindex]:not([tabindex="-1"]), summary, video, [onclick]';
+                var sel = 'a[href], button, input:not([type="hidden"]), textarea, select, [contenteditable="true"], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="textbox"], [role="searchbox"], [role="combobox"], [tabindex]:not([tabindex="-1"]), summary, video, [onclick]';
                 var nodes = document.querySelectorAll(sel);
                 var list = [];
                 var curNode = (window.__tvbpFocusedNode && document.contains(window.__tvbpFocusedNode)) ? window.__tvbpFocusedNode : null;

@@ -175,6 +175,7 @@ struct BrowserScreenView: View {
 private struct ActiveWebTabView: View {
     @ObservedObject var store: BrowserStore
     @ObservedObject var tab: LiveBrowserTab
+    @ObservedObject private var keyboardPresenter = NativeTVKeyboardPresenter.shared
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -191,7 +192,7 @@ private struct ActiveWebTabView: View {
                     if tab.engine.isReady {
                         WebKitCanvasView(
                             webView: tab.engine.hostView,
-                            isInteractive: !store.isToolbarFocused && store.activeOverlay == .none && store.activeVideoSession == nil,
+                            isInteractive: !store.isToolbarFocused && !keyboardPresenter.isPresenting && store.activeOverlay == .none && store.activeVideoSession == nil,
                             store: store
                         )
                     } else {
@@ -350,7 +351,7 @@ private struct BrowserTopBarView: View {
                 }
 
                 Button {
-                    store.activeOverlay = .omnibox
+                    store.presentNativeOmniboxKeyboard(inNewTab: false)
                 } label: {
                     HStack(spacing: 12) {
                         Image(systemName: tab.urlString.hasPrefix("https://") ? "lock.fill" : "globe")
