@@ -229,33 +229,39 @@ enum TVBPInjectedScripts {
             } else if (d.__tvbpBridge === 'resumeVideos') {
                 window.__tvbpNativeVideoLock = false;
                 var rv = pickBestVideoElement(null) || window.__tvbpActiveVideoElement || document.querySelector('video');
-                var seekSec = Number(d.seconds);
-                if (rv && isFinite(seekSec) && seekSec >= 0 && isFinite(rv.duration) && rv.duration > 0) {
-                    try { rv.currentTime = Math.min(seekSec, rv.duration - 0.5); } catch (e) {}
+                var hasValidSeek = (typeof d.seconds === 'number' && isFinite(d.seconds) && d.seconds >= 1);
+                if (rv && hasValidSeek && isFinite(rv.duration) && rv.duration > 0) {
+                    try { rv.currentTime = Math.min(d.seconds, rv.duration - 0.5); } catch (e) {}
                 }
                 if (rv) {
                     try { rv.play(); } catch (e) {}
                 }
                 var rFrames = document.querySelectorAll('iframe');
                 for (var rfi = 0; rfi < rFrames.length; rfi++) {
-                    try { rFrames[rfi].contentWindow.postMessage({ __tvbpBridge: 'resumeVideos', seconds: d.seconds }, '*'); } catch (e) {}
+                    try { rFrames[rfi].contentWindow.postMessage({ __tvbpBridge: 'resumeVideos', seconds: hasValidSeek ? d.seconds : null }, '*'); } catch (e) {}
                 }
             } else if (d.__tvbpBridge === 'enterCSSFullscreen') {
                 var fv = pickBestVideoElement(null) || document.querySelector('video');
                 if (fv) {
                     window.__tvbpActiveVideoElement = fv;
-                    if (!document.getElementById('__tvbp_css_fs')) {
-                        var fsStyle = document.createElement('style');
-                        fsStyle.id = '__tvbp_css_fs';
-                        fsStyle.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; margin: 0 !important; padding: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; } .__tvbp_fs_ancestor { overflow: visible !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; z-index: 2147483646 !important; }';
-                        (document.head || document.documentElement).appendChild(fsStyle);
+                    var fr = fv.getBoundingClientRect();
+                    var vw = window.innerWidth || document.documentElement.clientWidth || 1;
+                    var vh = window.innerHeight || document.documentElement.clientHeight || 1;
+                    // If the video already fills the embed iframe (e.g. vsmov JWPlayer), keep player subtitle overlays on top.
+                    if (fr.width < vw * 0.82 || fr.height < vh * 0.82) {
+                        if (!document.getElementById('__tvbp_css_fs')) {
+                            var fsStyle = document.createElement('style');
+                            fsStyle.id = '__tvbp_css_fs';
+                            fsStyle.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; margin: 0 !important; padding: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; } .__tvbp_fs_ancestor { overflow: visible !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; z-index: 2147483646 !important; }';
+                            (document.head || document.documentElement).appendChild(fsStyle);
+                        }
+                        var anc = fv.parentElement;
+                        while (anc && anc !== document.documentElement) {
+                            anc.classList.add('__tvbp_fs_ancestor');
+                            anc = anc.parentElement;
+                        }
+                        fv.classList.add('__tvbp_fs_video');
                     }
-                    var anc = fv.parentElement;
-                    while (anc && anc !== document.documentElement) {
-                        anc.classList.add('__tvbp_fs_ancestor');
-                        anc = anc.parentElement;
-                    }
-                    fv.classList.add('__tvbp_fs_video');
                     try { fv.play(); } catch (e) {}
                 }
                 var fsFrames = document.querySelectorAll('iframe');
@@ -1356,7 +1362,7 @@ enum TVBPInjectedScripts {
     static func resumePageVideoScript(seekTo seconds: Double?) -> String {
         let seekJS: String
         let secLiteral: String
-        if let seconds, seconds.isFinite, seconds >= 0 {
+        if let seconds, seconds.isFinite, seconds >= 1.0 {
             seekJS = "if (v && isFinite(v.duration) && v.duration > 0) { v.currentTime = Math.min(\(seconds), v.duration - 0.5); }"
             secLiteral = String(seconds)
         } else {

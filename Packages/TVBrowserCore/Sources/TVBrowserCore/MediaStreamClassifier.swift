@@ -105,4 +105,25 @@ public enum MediaStreamClassifier {
         }
         return total
     }
+
+    /// Detects HLS playlists whose media segments are disguised with image extensions (.png/.jpg/.gif/.webp)
+    /// and fake image headers that require JS/MSE stripping (e.g. streamvsmov.com) and stall native AVPlayer.
+    public static func isHLSManifestImageCloaked(_ manifestText: String) -> Bool {
+        guard manifestText.contains("#EXTM3U") else { return false }
+        let imageExts = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"]
+        var segmentLinesChecked = 0
+        var cloakedCount = 0
+        for rawLine in manifestText.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let pathPart = line.split(separator: "?", maxSplits: 1).first.map(String.init) ?? line
+            let lower = pathPart.lowercased()
+            segmentLinesChecked += 1
+            if imageExts.contains(where: { lower.hasSuffix($0) }) {
+                cloakedCount += 1
+            }
+            if segmentLinesChecked >= 8 { break }
+        }
+        return cloakedCount >= 2 || (segmentLinesChecked > 0 && cloakedCount == segmentLinesChecked)
+    }
 }

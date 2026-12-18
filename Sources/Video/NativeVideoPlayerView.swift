@@ -60,7 +60,7 @@ struct NativeVideoPlayerView: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 720)
                     Button("Quay lại trang web") {
-                        onDismiss(nil)
+                        onDismiss(session.progressBox.resolvedResumeSeconds())
                     }
                 }
                 .padding(36)
@@ -69,7 +69,7 @@ struct NativeVideoPlayerView: View {
             }
         }
         .onExitCommand {
-            onDismiss(nil)
+            onDismiss(session.progressBox.resolvedResumeSeconds())
         }
     }
 }
@@ -103,11 +103,6 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
         controller.showsPlaybackControls = true
 
         context.coordinator.attach(player: player, item: item)
-
-        if session.startTimeSeconds > 1.0 {
-            let cm = CMTime(seconds: session.startTimeSeconds, preferredTimescale: 600)
-            player.seek(to: cm)
-        }
         player.play()
         return controller
     }
@@ -115,6 +110,7 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
 
     static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.captureFinalTimeBeforeTeardown()
         coordinator.cleanup()
         uiViewController.player?.pause()
         uiViewController.player = nil
@@ -130,9 +126,13 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
         private weak var player: AVPlayer?
         private var statusObserver: NSKeyValueObservation?
         private var timeObserverToken: Any?
+        private var stallWatchdog: DispatchWorkItem?
         private var subtitleCues: [SubtitleCue] = []
         private var dismissed = false
         private var retriedWithHLSMIME = false
+        private var didApplyInitialSeek = false
+        private var isAwaitingInitialSeek = false
+        private var firstObservedPlayingSeconds: Double?
 
         init(
             session: NativeVideoSession,
@@ -180,12 +180,81 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
             self.player = player
             loadSubtitlesIfPresent()
             observeItem(item)
+            armStallWatchdog(timeoutSeconds: 7.5)
 
             let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
             timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-                guard let self, !self.subtitleCues.isEmpty else { return }
-                let text = WebVTTParser.activeText(at: time.seconds, in: self.subtitleCues) ?? ""
-                self.onSubtitleUpdate(text)
+                guard let self else { return }
+                let sec = time.seconds
+                if sec.isFinite && sec >= 0 && !self.isAwaitingInitialSeek {
+                    if self.player?.timeControlStatus == .playing {
+                        if let first = self.firstObservedPlayingSeconds {
+                            if (sec - first) >= 0.35 && (sec - first) < 15.0 {
+                                self.session.progressBox.didAdvancePlayback = true
+                                self.cancelStallWatchdog()
+                            }
+                        } else {
+                            self.firstObservedPlayingSeconds = sec
+                        }
+                    }
+                    // Record real watched timestamp once playback is actually running (never overwrite with 0s before initial seek).
+                    if self.session.progressBox.didAdvancePlayback && sec >= 1.0 {
+                        self.session.progressBox.lastValidSeconds = sec
+                    } else if self.session.startTimeSeconds <= 1.0 && sec >= 1.0 {
+                        self.session.progressBox.lastValidSeconds = sec
+                    }
+                }
+                if !self.subtitleCues.isEmpty {
+                    let text = WebVTTParser.activeText(at: sec, in: self.subtitleCues) ?? ""
+                    self.onSubtitleUpdate(text)
+                }
+            }
+        }
+
+        private func armStallWatchdog(timeoutSeconds: Double) {
+            stallWatchdog?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.dismissed else { return }
+                if self.session.progressBox.didAdvancePlayback { return }
+                TVBPLogger.shared.warn("VIDEO", "AVPlayer stalled for \(Int(timeoutSeconds))s without frame progress; switching seamlessly to inline HTML5 fullscreen")
+                self.dismissed = true
+                self.player?.pause()
+                self.cleanup()
+                self.onFallbackToInlineFullscreen()
+            }
+            stallWatchdog = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
+        }
+
+        private func cancelStallWatchdog() {
+            stallWatchdog?.cancel()
+            stallWatchdog = nil
+        }
+
+        private func applyInitialSeekIfNeeded(on player: AVPlayer) {
+            guard !didApplyInitialSeek else { return }
+            didApplyInitialSeek = true
+            let targetSec = session.startTimeSeconds
+            guard targetSec > 1.5 else {
+                isAwaitingInitialSeek = false
+                firstObservedPlayingSeconds = nil
+                player.play()
+                return
+            }
+            isAwaitingInitialSeek = true
+            firstObservedPlayingSeconds = nil
+            let cm = CMTime(seconds: targetSec, preferredTimescale: 600)
+            TVBPLogger.shared.info("VIDEO", "Seeking AVPlayer to \(Int(targetSec))s after readyToPlay")
+            player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+                DispatchQueue.main.async {
+                    guard let self, !self.dismissed, let player else { return }
+                    self.isAwaitingInitialSeek = false
+                    self.firstObservedPlayingSeconds = nil
+                    if finished {
+                        self.session.progressBox.lastValidSeconds = targetSec
+                    }
+                    player.play()
+                }
             }
         }
 
@@ -196,6 +265,10 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
                 switch observedItem.status {
                 case .readyToPlay:
                     TVBPLogger.shared.info("VIDEO", "AVPlayer readyToPlay: \(self.session.streamURL.absoluteString.prefix(120))")
+                    DispatchQueue.main.async {
+                        guard !self.dismissed, let player = self.player else { return }
+                        self.applyInitialSeekIfNeeded(on: player)
+                    }
                 case .failed:
                     let msg = observedItem.error?.localizedDescription ?? "Unknown AVPlayerItem failure"
                     let logSummary = observedItem.errorLog()?.events.last.map {
@@ -206,13 +279,12 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
                         guard !self.dismissed else { return }
                         if !self.retriedWithHLSMIME && self.isExtensionlessStream, let player = self.player {
                             self.retriedWithHLSMIME = true
+                            self.didApplyInitialSeek = false
                             TVBPLogger.shared.warn("VIDEO", "Extensionless stream failed (\(msg)); retrying AVPlayer with HLS MIME override...")
                             let retryItem = self.makePlayerItem(overrideHLSMIME: true)
                             self.observeItem(retryItem)
+                            self.armStallWatchdog(timeoutSeconds: 7.5)
                             player.replaceCurrentItem(with: retryItem)
-                            if self.session.startTimeSeconds > 1.0 {
-                                player.seek(to: CMTime(seconds: self.session.startTimeSeconds, preferredTimescale: 600))
-                            }
                             player.play()
                             return
                         }
@@ -251,18 +323,27 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
             }.resume()
         }
 
+        func captureFinalTimeBeforeTeardown() {
+            if let sec = player?.currentTime().seconds, sec.isFinite, sec >= 1.0,
+               (session.progressBox.didAdvancePlayback || session.startTimeSeconds <= 1.0) {
+                session.progressBox.lastValidSeconds = sec
+            }
+        }
+
         func dismissWithCurrentTime() {
             guard !dismissed else { return }
             dismissed = true
-            let seconds = player?.currentTime().seconds
+            captureFinalTimeBeforeTeardown()
+            let resumeSec = session.progressBox.resolvedResumeSeconds()
             player?.pause()
             cleanup()
             DispatchQueue.main.async {
-                self.onDismiss((seconds?.isFinite == true) ? seconds : nil)
+                self.onDismiss(resumeSec)
             }
         }
 
         func cleanup() {
+            cancelStallWatchdog()
             statusObserver?.invalidate()
             statusObserver = nil
             if let token = timeObserverToken {

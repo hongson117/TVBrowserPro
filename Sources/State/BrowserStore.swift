@@ -16,6 +16,18 @@ enum BrowserOverlay: Equatable {
     case appUpdate
 }
 
+final class NativePlaybackProgressBox {
+    var lastValidSeconds: Double?
+    var didAdvancePlayback: Bool = false
+
+    func resolvedResumeSeconds() -> Double? {
+        guard didAdvancePlayback, let sec = lastValidSeconds, sec.isFinite, sec >= 1.0 else {
+            return nil
+        }
+        return sec
+    }
+}
+
 struct NativeVideoSession: Identifiable {
     let id = UUID()
     let tabID: UUID
@@ -25,6 +37,7 @@ struct NativeVideoSession: Identifiable {
     let cookies: [HTTPCookie]
     let startTimeSeconds: Double
     let subtitleTracks: [SubtitleTrackCandidate]
+    let progressBox = NativePlaybackProgressBox()
 }
 
 struct JSDialogRequest: Identifiable {
@@ -97,9 +110,12 @@ final class BrowserStore: ObservableObject {
     @Published var activeInputState: ActiveInputState = ActiveInputState()
     @Published var activeVideoSession: NativeVideoSession?
     @Published var isInlineVideoFullscreen: Bool = false
+    @Published var showInlineVideoHUD: Bool = false
     @Published var activeJSDialog: JSDialogRequest?
     @Published var statusToast: String?
     @Published var updateAvailableTag: String?
+
+    private var inlineHUDHideTask: Task<Void, Never>?
 
     let updateService = AppUpdateService()
     var viewportSize: CGSize = CGSize(width: 1920, height: 1080)
@@ -723,10 +739,7 @@ final class BrowserStore: ObservableObject {
                     self.launchNativeVideoPlayer(for: tab, candidate: best, streamURL: streamURL)
                 } else if result.hasVideoElement || !tab.capturedMedia.isEmpty {
                     TVBPLogger.shared.info("VIDEO", "Stream is MSE/iframe-only; entering inline CSS HTML5 fullscreen")
-                    self.isInlineVideoFullscreen = true
-                    self.showTopBar = false
-                    tab.engine.enterInlineVideoFullscreen()
-                    self.showToast("Video Fullscreen (HTML5) · Bấm Menu để thoát")
+                    self.enterInlineVideoFullscreen(on: tab)
                 } else {
                     self.showToast("Không tìm thấy video đang phát trên trang này")
                     TVBPLogger.shared.warn("VIDEO", "No video element or direct HLS/MP4 stream found")
@@ -735,38 +748,115 @@ final class BrowserStore: ObservableObject {
         }
     }
 
-    private func launchNativeVideoPlayer(for tab: LiveBrowserTab, candidate: MediaCandidate, streamURL: URL) {
-        TVBPLogger.shared.info("VIDEO", "Launching native AVPlayer for \(candidate.kind.uppercased()) (dur=\(Int(candidate.durationSeconds))s, pos=\(Int(candidate.currentTimeSeconds))s, src=\(candidate.source)): \(streamURL.absoluteString.prefix(140))")
-        tab.engine.pauseAllVideosForNativeHandover()
+    private func enterInlineVideoFullscreen(on tab: LiveBrowserTab) {
+        isInlineVideoFullscreen = true
+        showTopBar = false
+        isToolbarFocused = false
+        activeOverlay = .none
+        tab.engine.enterInlineVideoFullscreen()
+        pulseInlineVideoHUD()
+        syncTelemetrySnapshot()
+    }
 
+    private func pulseInlineVideoHUD() {
+        showInlineVideoHUD = true
+        inlineHUDHideTask?.cancel()
+        inlineHUDHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.showInlineVideoHUD = false
+        }
+    }
+
+    private func probeHLSImageCloaked(streamURL: URL, pageURL: URL?, userAgent: String, completion: @escaping (Bool) -> Void) {
+        guard MediaStreamClassifier.classifyKind(urlString: streamURL.absoluteString) == "hls" else {
+            completion(false)
+            return
+        }
+        var req = URLRequest(url: streamURL, timeoutInterval: 2.2)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        if let pageURL {
+            req.setValue(pageURL.absoluteString, forHTTPHeaderField: "Referer")
+            if let scheme = pageURL.scheme, let host = pageURL.host {
+                req.setValue("\(scheme)://\(host)", forHTTPHeaderField: "Origin")
+            }
+        }
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data, let text = String(data: data.prefix(4096), encoding: .utf8) else {
+                completion(false)
+                return
+            }
+            completion(MediaStreamClassifier.isHLSManifestImageCloaked(text))
+        }.resume()
+    }
+
+    private func launchNativeVideoPlayer(for tab: LiveBrowserTab, candidate: MediaCandidate, streamURL: URL) {
         let pageURL = URL(string: candidate.pageURLString) ?? tab.engine.currentURL
         let ua = settings.userAgentProfile.userAgentString
-        TVBPWebKitView.fetchAllCookies { [weak self] cookies in
+
+        probeHLSImageCloaked(streamURL: streamURL, pageURL: pageURL, userAgent: ua) { [weak self] isCloaked in
             Task { @MainActor in
                 guard let self else { return }
-                self.activeVideoSession = NativeVideoSession(
-                    tabID: tab.id,
-                    streamURL: streamURL,
-                    pageURL: pageURL,
-                    userAgent: ua,
-                    cookies: cookies,
-                    startTimeSeconds: candidate.currentTimeSeconds,
-                    subtitleTracks: candidate.subtitleTracks
-                )
+                if isCloaked {
+                    TVBPLogger.shared.info("VIDEO", "Detected image-cloaked HLS segments (.png/.jpg); using instant inline HTML5 fullscreen (preserves subtitles & exact timestamp)")
+                    self.enterInlineVideoFullscreen(on: tab)
+                    return
+                }
+
+                TVBPLogger.shared.info("VIDEO", "Launching native AVPlayer for \(candidate.kind.uppercased()) (dur=\(Int(candidate.durationSeconds))s, pos=\(Int(candidate.currentTimeSeconds))s, src=\(candidate.source)): \(streamURL.absoluteString.prefix(140))")
+                tab.engine.pauseAllVideosForNativeHandover()
+
+                TVBPWebKitView.fetchAllCookies { [weak self] cookies in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.activeVideoSession = NativeVideoSession(
+                            tabID: tab.id,
+                            streamURL: streamURL,
+                            pageURL: pageURL,
+                            userAgent: ua,
+                            cookies: cookies,
+                            startTimeSeconds: candidate.currentTimeSeconds,
+                            subtitleTracks: candidate.subtitleTracks
+                        )
+                        self.syncTelemetrySnapshot()
+                    }
+                }
             }
         }
     }
 
     func dismissNativeVideoPlayer(resumeAt seconds: Double?) {
         guard let session = activeVideoSession else { return }
+        let resolvedSeconds: Double?
+        if let seconds, seconds.isFinite, seconds >= 1.0 {
+            resolvedSeconds = seconds
+        } else {
+            resolvedSeconds = session.progressBox.resolvedResumeSeconds()
+        }
         activeVideoSession = nil
         activeOverlay = .none
         isToolbarFocused = false
         showTopBar = true
         focusRecoveryToken &+= 1
         if let tab = tabs.first(where: { $0.id == session.tabID }) {
-            tab.engine.resumePageVideoAfterNativeDismiss(at: seconds)
-            TVBPLogger.shared.info("VIDEO", "Handed playback back to webpage at \(Int(seconds ?? 0))s (restoring cursor & focus)")
+            if let s = resolvedSeconds {
+                // Keep capturedMedia's timestamp in sync so immediate re-fullscreen resumes seamlessly.
+                for idx in tab.capturedMedia.indices where tab.capturedMedia[idx].urlString == session.streamURL.absoluteString {
+                    let old = tab.capturedMedia[idx]
+                    tab.capturedMedia[idx] = MediaCandidate(
+                        urlString: old.urlString,
+                        pageURLString: old.pageURLString,
+                        kind: old.kind,
+                        source: old.source,
+                        durationSeconds: old.durationSeconds,
+                        currentTimeSeconds: s,
+                        subtitleTracks: old.subtitleTracks
+                    )
+                }
+            }
+            tab.engine.resumePageVideoAfterNativeDismiss(at: resolvedSeconds)
+            let posText = resolvedSeconds.map { "\(Int($0))s" } ?? "unchanged position"
+            TVBPLogger.shared.info("VIDEO", "Handed playback back to webpage at \(posText) (restoring cursor & focus)")
         }
         syncTelemetrySnapshot()
     }
@@ -774,30 +864,28 @@ final class BrowserStore: ObservableObject {
     func fallbackFromNativeToInlineVideo() {
         guard let session = activeVideoSession else { return }
         activeVideoSession = nil
-        activeOverlay = .none
-        isToolbarFocused = false
-        isInlineVideoFullscreen = true
-        showTopBar = false
         focusRecoveryToken &+= 1
         if let tab = tabs.first(where: { $0.id == session.tabID }) {
             tab.engine.resumePageVideoAfterNativeDismiss(at: nil)
-            tab.engine.enterInlineVideoFullscreen()
+            enterInlineVideoFullscreen(on: tab)
         }
-        showToast("Video Fullscreen (HTML5) · Bấm Menu để thoát")
-        syncTelemetrySnapshot()
     }
 
     func exitInlineVideoIfNeeded() {
         guard isInlineVideoFullscreen else { return }
         isInlineVideoFullscreen = false
+        showInlineVideoHUD = false
+        inlineHUDHideTask?.cancel()
         showTopBar = true
         isToolbarFocused = false
         focusRecoveryToken &+= 1
         activeTab?.engine.exitInlineVideoFullscreen()
+        syncTelemetrySnapshot()
     }
 
     func controlInlineVideo(_ action: String) {
         activeTab?.engine.controlInlineVideo(action: action)
+        pulseInlineVideoHUD()
     }
 
     // MARK: - Toast & Telemetry

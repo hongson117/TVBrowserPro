@@ -20,9 +20,10 @@ struct BrowserScreenView: View {
                     HomeScreenView(store: store)
                 }
 
-                // Inline HTML5 video HUD (used for blob/MSE streams that cannot open in native AVPlayer)
-                if store.isInlineVideoFullscreen {
+                // Inline HTML5 video HUD (auto-hides after 3.5s; re-shows on pause/seek)
+                if store.isInlineVideoFullscreen && store.showInlineVideoHUD {
                     inlineVideoHUD
+                        .transition(.opacity)
                 }
 
                 // Modal overlays
@@ -87,7 +88,7 @@ struct BrowserScreenView: View {
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(.white)
                 Spacer()
-                Text("Play/Pause: Tạm dừng · ◀/▶: Tua ±10s · Menu: Thoát")
+                Text("Select / Play: Tạm dừng · ◀/▶: Tua ±10s · Menu: Thoát")
                     .font(.system(size: 18))
                     .foregroundColor(.white.opacity(0.85))
             }

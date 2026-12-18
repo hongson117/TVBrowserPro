@@ -277,8 +277,9 @@ final class TVBPWebSurfaceViewController: UIViewController {
                 handled = true
             case .select:
                 isSelectPressed = false
-                // Always click the active webpage target; never toggle away or jump to toolbar.
-                if store.cursorMode == .scroll {
+                if store.isInlineVideoFullscreen {
+                    store.controlInlineVideo("togglePlay")
+                } else if store.cursorMode == .scroll {
                     store.setCursorMode(.smart)
                     store.showToast("Đã bật lại Smart D-Pad · Bấm Select để nhấn")
                 } else {

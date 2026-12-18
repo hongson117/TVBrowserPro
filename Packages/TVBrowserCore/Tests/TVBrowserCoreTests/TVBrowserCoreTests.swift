@@ -233,6 +233,27 @@ final class TVBrowserCoreTests: XCTestCase {
             durationSeconds: 0
         )
         XCTAssertFalse(MediaStreamClassifier.isAVPlayerDirectPlayable(randomFetch))
+
+        // Image-cloaked HLS segments (e.g. vsmov .png segments) must be flagged so app uses inline MSE fullscreen
+        let cloakedPlaylist = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXTINF:6.006,
+        https://p25.streamvsmov.com/file/abc/file-tiktok_1.png
+        #EXTINF:6.006,
+        https://p25.streamvsmov.com/file/abc/file-tiktok_2.png
+        """
+        XCTAssertTrue(MediaStreamClassifier.isHLSManifestImageCloaked(cloakedPlaylist))
+
+        let standardPlaylist = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXTINF:6.0,
+        https://cdn.example.com/seg_001.ts
+        #EXTINF:6.0,
+        https://cdn.example.com/seg_002.ts
+        """
+        XCTAssertFalse(MediaStreamClassifier.isHLSManifestImageCloaked(standardPlaylist))
     }
 
     func testGitHubReleaseUpdaterComparisonAndParsing() {
