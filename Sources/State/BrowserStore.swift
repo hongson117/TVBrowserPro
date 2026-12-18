@@ -90,6 +90,7 @@ final class BrowserStore: ObservableObject {
     @Published var cursorClickPulse: Int = 0
     @Published var isToolbarFocused: Bool = false
     @Published var showTopBar: Bool = true
+    @Published var focusRecoveryToken: Int = 0
 
     @Published var activeOverlay: BrowserOverlay = .none
     @Published var activeInputState: ActiveInputState = ActiveInputState()
@@ -735,16 +736,23 @@ final class BrowserStore: ObservableObject {
     func dismissNativeVideoPlayer(resumeAt seconds: Double?) {
         guard let session = activeVideoSession else { return }
         activeVideoSession = nil
+        activeOverlay = .none
+        isToolbarFocused = false
+        showTopBar = true
+        focusRecoveryToken &+= 1
         if let tab = tabs.first(where: { $0.id == session.tabID }) {
             tab.engine.resumePageVideoAfterNativeDismiss(at: seconds)
-            TVBPLogger.shared.info("VIDEO", "Handed playback back to webpage at \(Int(seconds ?? 0))s")
+            TVBPLogger.shared.info("VIDEO", "Handed playback back to webpage at \(Int(seconds ?? 0))s (restoring cursor & focus)")
         }
+        syncTelemetrySnapshot()
     }
 
     func exitInlineVideoIfNeeded() {
         guard isInlineVideoFullscreen else { return }
         isInlineVideoFullscreen = false
         showTopBar = true
+        isToolbarFocused = false
+        focusRecoveryToken &+= 1
         activeTab?.engine.exitInlineVideoFullscreen()
     }
 

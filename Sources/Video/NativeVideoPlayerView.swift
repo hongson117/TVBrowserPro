@@ -66,6 +66,9 @@ struct NativeVideoPlayerView: View {
                 .cornerRadius(24)
             }
         }
+        .onExitCommand {
+            onDismiss(nil)
+        }
     }
 }
 
@@ -205,6 +208,7 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
             guard !dismissed else { return }
             dismissed = true
             let seconds = player?.currentTime().seconds
+            player?.pause()
             cleanup()
             DispatchQueue.main.async {
                 self.onDismiss((seconds?.isFinite == true) ? seconds : nil)
@@ -222,8 +226,22 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
     }
 }
 
-private final class TVBPPlayerViewController: AVPlayerViewController {
+private final class TVBPPlayerViewController: AVPlayerViewController, UIGestureRecognizerDelegate {
     var onMenuDismiss: (() -> Void)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // Explicit Menu tap recognizer ensures Siri Remote Back/Menu exits native AVPlayer reliably on tvOS 26.
+        let menuTap = UITapGestureRecognizer(target: self, action: #selector(handleMenuButton))
+        menuTap.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+        menuTap.cancelsTouchesInView = false
+        menuTap.delegate = self
+        view.addGestureRecognizer(menuTap)
+    }
+
+    @objc private func handleMenuButton() {
+        onMenuDismiss?()
+    }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: { $0.type == .menu }) {
@@ -231,5 +249,9 @@ private final class TVBPPlayerViewController: AVPlayerViewController {
             return
         }
         super.pressesEnded(presses, with: event)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }

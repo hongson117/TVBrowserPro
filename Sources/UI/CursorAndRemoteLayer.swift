@@ -8,19 +8,20 @@ import UIKit
 struct WebKitCanvasView: UIViewControllerRepresentable {
     let webView: UIView
     let isInteractive: Bool
+    let focusRecoveryToken: Int
     @ObservedObject var store: BrowserStore
 
     func makeUIViewController(context: Context) -> TVBPWebSurfaceViewController {
         let vc = TVBPWebSurfaceViewController()
         vc.store = store
-        vc.setInputActive(isInteractive)
+        vc.setInputActive(isInteractive, recoveryToken: focusRecoveryToken)
         vc.mountWebView(webView)
         return vc
     }
 
     func updateUIViewController(_ uiViewController: TVBPWebSurfaceViewController, context: Context) {
         uiViewController.store = store
-        uiViewController.setInputActive(isInteractive)
+        uiViewController.setInputActive(isInteractive, recoveryToken: focusRecoveryToken)
         uiViewController.mountWebView(webView)
     }
 }
@@ -76,9 +77,12 @@ final class TVBPWebSurfaceViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
     }
 
-    func setInputActive(_ active: Bool) {
-        let changed = (isInputActive != active)
+    private var lastRecoveryToken: Int = -1
+
+    func setInputActive(_ active: Bool, recoveryToken: Int) {
+        let changed = (isInputActive != active) || (recoveryToken != lastRecoveryToken)
         isInputActive = active
+        lastRecoveryToken = recoveryToken
         focusHostView.allowsFocus = active
         if !active {
             heldDirection = nil
@@ -91,6 +95,13 @@ final class TVBPWebSurfaceViewController: UIViewController {
     private func claimFocusIfActive() {
         guard isInputActive else { return }
         DispatchQueue.main.async { [weak self] in
+            guard let self, self.isInputActive else { return }
+            self.becomeFirstResponder()
+            self.setNeedsFocusUpdate()
+            self.updateFocusIfNeeded()
+        }
+        // Second delayed pass guarantees focus & cursor survive modal dismissal animations on tvOS 26.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.isInputActive else { return }
             self.becomeFirstResponder()
             self.setNeedsFocusUpdate()

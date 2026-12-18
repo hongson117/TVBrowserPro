@@ -259,13 +259,15 @@ static id _Nullable TVBPDefaultWebsiteDataStore(void) {
             NSMutableArray<NSString *> *enabledFlags = [NSMutableArray array];
             NSArray<NSString *> *prefSetters = @[
                 @"setJavaScriptCanOpenWindowsAutomatically:",
-                @"setElementFullscreenEnabled:",
-                @"_setFullScreenEnabled:",
                 @"_setMediaSourceEnabled:",
                 @"_setManagedMediaSourceEnabled:",
                 @"_setMediaCapabilityGrantsEnabled:",
                 @"_setVideoQualityIncludesDisplayCompositingEnabled:"
             ];
+            // Explicitly disable private WebKit element fullscreen windows on tvOS,
+            // because WKFullScreenWindowController spawns a trapped key UIWindow with no tvOS exit handler.
+            TVBPSetBoolSelector(prefs, @"setElementFullscreenEnabled:", NO);
+            TVBPSetBoolSelector(prefs, @"_setFullScreenEnabled:", NO);
             for (NSString *setter in prefSetters) {
                 if (TVBPSetBoolSelector(prefs, setter, YES)) {
                     [enabledFlags addObject:setter];

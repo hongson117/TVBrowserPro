@@ -56,14 +56,6 @@ struct BrowserScreenView: View {
                     .allowsHitTesting(false)
                     .transition(.opacity)
                 }
-
-                // Native AVPlayer fullscreen takeover
-                if let videoSession = store.activeVideoSession {
-                    NativeVideoPlayerView(session: videoSession) { resumeSeconds in
-                        store.dismissNativeVideoPlayer(resumeAt: resumeSeconds)
-                    }
-                    .zIndex(999)
-                }
             }
             .onAppear {
                 store.updateViewport(geo.size)
@@ -73,6 +65,13 @@ struct BrowserScreenView: View {
             }
         }
         .ignoresSafeArea()
+        .fullScreenCover(item: $store.activeVideoSession, onDismiss: {
+            store.dismissNativeVideoPlayer(resumeAt: nil)
+        }) { videoSession in
+            NativeVideoPlayerView(session: videoSession) { resumeSeconds in
+                store.dismissNativeVideoPlayer(resumeAt: resumeSeconds)
+            }
+        }
     }
 
     private var inlineVideoHUD: some View {
@@ -193,6 +192,7 @@ private struct ActiveWebTabView: View {
                         WebKitCanvasView(
                             webView: tab.engine.hostView,
                             isInteractive: !store.isToolbarFocused && !keyboardPresenter.isPresenting && store.activeOverlay == .none && store.activeVideoSession == nil,
+                            focusRecoveryToken: store.focusRecoveryToken,
                             store: store
                         )
                     } else {

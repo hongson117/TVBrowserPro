@@ -395,19 +395,17 @@ enum TVBPInjectedScripts {
 
         ['requestFullscreen', 'webkitRequestFullscreen', 'webkitEnterFullscreen'].forEach(function(fnName) {
             if (window.Element && Element.prototype[fnName]) {
-                var origFS = Element.prototype[fnName];
                 Element.prototype[fnName] = function() {
+                    // Hand off exclusively to TV Browser Pro's native AVPlayer / CSS fullscreen;
+                    // NEVER invoke private tvOS WebKit fullscreen (which creates a trapped key UIWindow).
                     requestNativeFullscreenForElement(this);
-                    try { return origFS.apply(this, arguments); }
-                    catch (e) { return Promise.resolve(); }
+                    return Promise.resolve();
                 };
             }
             if (window.HTMLVideoElement && HTMLVideoElement.prototype[fnName]) {
-                var origVFS = HTMLVideoElement.prototype[fnName];
                 HTMLVideoElement.prototype[fnName] = function() {
                     requestNativeFullscreenForElement(this);
-                    try { return origVFS.apply(this, arguments); }
-                    catch (e) { return Promise.resolve(); }
+                    return Promise.resolve();
                 };
             }
         });
