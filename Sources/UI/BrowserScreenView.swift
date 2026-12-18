@@ -336,141 +336,56 @@ private struct BrowserTopBarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button {
-                    store.goBack()
-                    store.isToolbarFocused = false
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 20, weight: .bold))
-                        .frame(width: 46, height: 46)
-                }
-                .disabled(!tab.canGoBack && tab.isHome)
-
-                Button {
-                    store.goForward()
-                    store.isToolbarFocused = false
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 20, weight: .bold))
-                        .frame(width: 46, height: 46)
-                }
-                .disabled(!tab.canGoForward)
-
+            HStack(spacing: 18) {
                 Button {
                     store.reloadOrStop()
                     store.isToolbarFocused = false
                 } label: {
-                    Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                        .font(.system(size: 20, weight: .bold))
-                        .frame(width: 46, height: 46)
+                    HStack(spacing: 8) {
+                        Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                            .font(.system(size: 20, weight: .bold))
+                        Text(tab.isLoading ? "Dừng" : "Tải lại")
+                            .font(.system(size: 19, weight: .semibold))
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(height: 50)
                 }
 
-                Button { store.goHome() } label: {
-                    Image(systemName: "house.fill")
-                        .font(.system(size: 20))
-                        .frame(width: 46, height: 46)
+                Button {
+                    store.goHome()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "house.fill")
+                            .font(.system(size: 20, weight: .bold))
+                        Text("Trang chủ")
+                            .font(.system(size: 19, weight: .semibold))
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(height: 50)
                 }
 
                 Button {
                     store.presentNativeOmniboxKeyboard(inNewTab: false)
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: tab.urlString.hasPrefix("https://") ? "lock.fill" : "globe")
-                            .font(.system(size: 17))
-                            .foregroundColor(tab.urlString.hasPrefix("https://") ? .green : .secondary)
-                        Text(tab.urlString.isEmpty ? "Nhập URL hoặc tìm trên Google..." : URLResolver.displayAddress(for: tab.urlString))
-                            .font(.system(size: 20, weight: .medium))
+                        Image(systemName: tab.urlString.hasPrefix("https://") ? "lock.fill" : "magnifyingglass")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(tab.urlString.hasPrefix("https://") ? .green : .cyan)
+                        Text(tab.urlString.isEmpty ? "Nhập địa chỉ mới hoặc tìm trên Google..." : URLResolver.displayAddress(for: tab.urlString))
+                            .font(.system(size: 21, weight: .medium))
                             .foregroundColor(.white)
                             .lineLimit(1)
                         Spacer()
+                        Text("Nhập địa chỉ mới")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(.cyan)
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 20)
                     .frame(maxWidth: .infinity, minHeight: 50)
                 }
                 .focused($omniboxFocused)
-
-                Button { store.toggleCursorMode() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: store.cursorMode == .smart ? "dot.scope" : (store.cursorMode == .cursor ? "cursorarrow" : "scroll"))
-                        Text(store.cursorMode.displayName)
-                            .font(.system(size: 18, weight: .semibold))
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 46)
-                }
-
-                Button {
-                    store.isToolbarFocused = false
-                    store.triggerFullscreenVideo()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 18, weight: .bold))
-                        if tab.hasPlayableVideo {
-                            Text("Phóng lớn")
-                                .font(.system(size: 17, weight: .bold))
-                        }
-                    }
-                    .foregroundColor(tab.hasPlayableVideo ? .cyan : .white)
-                    .padding(.horizontal, tab.hasPlayableVideo ? 12 : 0)
-                    .frame(minWidth: 46, minHeight: 46, maxHeight: 46)
-                }
-
-                Button {
-                    store.toggleAdBlockForCurrentSite()
-                    store.isToolbarFocused = false
-                } label: {
-                    Image(systemName: store.isAdBlockActiveForCurrentSite ? "shield.fill" : "shield.slash")
-                        .font(.system(size: 20))
-                        .foregroundColor(store.isAdBlockActiveForCurrentSite ? .green : .orange)
-                        .frame(width: 46, height: 46)
-                }
-
-                Button { store.toggleBookmarkForCurrentPage() } label: {
-                    Image(systemName: store.isCurrentPageBookmarked ? "star.fill" : "star")
-                        .font(.system(size: 20))
-                        .foregroundColor(store.isCurrentPageBookmarked ? .yellow : .white)
-                        .frame(width: 46, height: 46)
-                }
-
-                Button { store.activeOverlay = .tabOverview } label: {
-                    Text("\(store.tabs.count)")
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
-                        .frame(width: 46, height: 46)
-                }
-
-                Button { store.activeOverlay = .bookmarksHistory } label: {
-                    Image(systemName: "book.fill")
-                        .font(.system(size: 20))
-                        .frame(width: 46, height: 46)
-                }
-
-                Button { store.activeOverlay = .remoteQR } label: {
-                    Image(systemName: "iphone")
-                        .font(.system(size: 20))
-                        .frame(width: 46, height: 46)
-                }
-
-                Button { store.activeOverlay = .settings } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 20))
-                        .frame(width: 46, height: 46)
-                }
-
-                if store.isToolbarFocused {
-                    Button {
-                        store.isToolbarFocused = false
-                    } label: {
-                        Text("Về trang")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(.cyan)
-                            .padding(.horizontal, 12)
-                            .frame(height: 46)
-                    }
-                }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 32)
             .padding(.vertical, 16)
             .background(Color(red: 0.07, green: 0.10, blue: 0.17).opacity(0.96))
 

@@ -176,12 +176,12 @@ enum TVBPInjectedScripts {
                     return;
                 }
                 if (targetEl) {
-                    var fsHit = targetEl.closest && targetEl.closest('.vjs-fullscreen-control, .jw-icon-fullscreen, .art-icon-fullscreen, .plyr__control[data-plyr="fullscreen"], [aria-label*="Full screen" i], [aria-label*="Toàn màn hình" i], [class*="fullscreen" i]');
+                    var fsHit = targetEl.closest && targetEl.closest('.item-max, .vjs-fullscreen-control, .jw-icon-fullscreen, .art-icon-fullscreen, .plyr__control[data-plyr="fullscreen"], [data-bs-title*="Phóng to" i], [title*="Phóng to" i], [title*="Full" i], [aria-label*="Full screen" i], [aria-label*="Toàn màn hình" i], [class*="fullscreen" i]');
                     if (fsHit && (document.querySelector('video') || (window.__tvbpCapturedStreams && window.__tvbpCapturedStreams.length > 0))) {
                         requestNativeFullscreenForElement(fsHit);
                         return;
                     }
-                    var clickable = (targetEl.closest && targetEl.closest('button, a, [role="button"], .vjs-big-play-button, .jw-display-icon-container, .art-icon, video')) || targetEl;
+                    var clickable = (targetEl.closest && targetEl.closest('button, a, [role="button"], .item-btn, .jw-icon, .jw-button-color, .vjs-big-play-button, .jw-display-icon-container, .art-icon, [data-bs-title], [title], [onclick], video')) || targetEl;
                     ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(tp) {
                         try {
                             clickable.dispatchEvent(new MouseEvent(tp, { view: window, bubbles: true, cancelable: true, clientX: lx, clientY: ly, buttons: 1 }));
@@ -189,6 +189,10 @@ enum TVBPInjectedScripts {
                     });
                     if (typeof clickable.click === 'function') {
                         try { clickable.click(); } catch (e) {}
+                    } else {
+                        try {
+                            clickable.dispatchEvent(new MouseEvent('click', { view: window, bubbles: true, cancelable: true, clientX: lx, clientY: ly, buttons: 1 }));
+                        } catch (e) {}
                     }
                     var vid = document.querySelector('video');
                     if (vid && vid.paused) {
@@ -243,8 +247,13 @@ enum TVBPInjectedScripts {
                     if (!document.getElementById('__tvbp_css_fs')) {
                         var fsStyle = document.createElement('style');
                         fsStyle.id = '__tvbp_css_fs';
-                        fsStyle.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; }';
+                        fsStyle.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; margin: 0 !important; padding: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; } .__tvbp_fs_ancestor { overflow: visible !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; z-index: 2147483646 !important; }';
                         (document.head || document.documentElement).appendChild(fsStyle);
+                    }
+                    var anc = fv.parentElement;
+                    while (anc && anc !== document.documentElement) {
+                        anc.classList.add('__tvbp_fs_ancestor');
+                        anc = anc.parentElement;
                     }
                     fv.classList.add('__tvbp_fs_video');
                     try { fv.play(); } catch (e) {}
@@ -257,6 +266,10 @@ enum TVBPInjectedScripts {
                 var exitEls = document.querySelectorAll('.__tvbp_fs_video');
                 for (var ei = 0; ei < exitEls.length; ei++) {
                     exitEls[ei].classList.remove('__tvbp_fs_video');
+                }
+                var exitAnc = document.querySelectorAll('.__tvbp_fs_ancestor');
+                for (var ai = 0; ai < exitAnc.length; ai++) {
+                    exitAnc[ai].classList.remove('__tvbp_fs_ancestor');
                 }
                 var eFrames = document.querySelectorAll('iframe');
                 for (var efi = 0; efi < eFrames.length; efi++) {
@@ -671,11 +684,11 @@ enum TVBPInjectedScripts {
             }
         });
 
-        // Direct fallback interceptor for player fullscreen buttons (YouTube, Video.js, JWPlayer, Artplayer, Plyr)
+        // Direct fallback interceptor for player fullscreen buttons (YouTube, Video.js, JWPlayer, vsmov .item-max, Artplayer, Plyr)
         document.addEventListener('click', function(ev) {
             var target = ev && ev.target;
             if (!target || !target.closest) return;
-            var fsBtn = target.closest('.ytp-fullscreen-button, .vjs-fullscreen-control, .jw-icon-fullscreen, .art-icon-fullscreen, .plyr__control[data-plyr="fullscreen"], button[data-title-no-tooltip="Full screen"], button[aria-label*="Full screen" i], button[aria-label*="Toàn màn hình" i], [role="button"][aria-label*="Full screen" i], [role="button"][aria-label*="Toàn màn hình" i]');
+            var fsBtn = target.closest('.ytp-fullscreen-button, .item-max, .vjs-fullscreen-control, .jw-icon-fullscreen, .art-icon-fullscreen, .plyr__control[data-plyr="fullscreen"], [data-bs-title*="Phóng to" i], [title*="Phóng to" i], button[data-title-no-tooltip="Full screen"], button[aria-label*="Full screen" i], button[aria-label*="Toàn màn hình" i], [role="button"][aria-label*="Full screen" i], [role="button"][aria-label*="Toàn màn hình" i]');
             if (fsBtn && (document.querySelector('video') || (window.__tvbpCapturedStreams && window.__tvbpCapturedStreams.length > 0))) {
                 try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
                 requestNativeFullscreenForElement(fsBtn);
@@ -1371,17 +1384,25 @@ enum TVBPInjectedScripts {
         if (!document.getElementById('__tvbp_css_fs')) {
             var style = document.createElement('style');
             style.id = '__tvbp_css_fs';
-            style.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; }';
+            style.textContent = '.__tvbp_fs_video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; border: 0 !important; margin: 0 !important; padding: 0 !important; z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important; } .__tvbp_fs_ancestor { overflow: visible !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; z-index: 2147483646 !important; }';
             (document.head || document.documentElement).appendChild(style);
+        }
+        function promoteAncestors(el) {
+            var p = el && el.parentElement;
+            while (p && p !== document.documentElement) {
+                p.classList.add('__tvbp_fs_ancestor');
+                p = p.parentElement;
+            }
         }
         var v = window.__tvbpActiveVideoElement || document.querySelector('video');
         if (v) {
             window.__tvbpActiveVideoElement = v;
+            promoteAncestors(v);
             v.classList.add('__tvbp_fs_video');
             try { v.play(); } catch (e) {}
             return 'video';
         }
-        // Fallback for cross-origin embed players (e.g. nguonc.com -> embed*.streamc.xyz iframe)
+        // Fallback for cross-origin embed players (e.g. nguonc.com / vsmov.com iframe)
         var frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
         var bestFrame = null;
         var bestArea = 0;
@@ -1396,6 +1417,7 @@ enum TVBPInjectedScripts {
             }
         }
         if (bestFrame) {
+            promoteAncestors(bestFrame);
             bestFrame.classList.add('__tvbp_fs_video');
             try { bestFrame.contentWindow.postMessage({ __tvbpBridge: 'enterCSSFullscreen' }, '*'); } catch (e) {}
             return 'iframe';
@@ -1409,6 +1431,10 @@ enum TVBPInjectedScripts {
         var vids = document.querySelectorAll('.__tvbp_fs_video');
         for (var i = 0; i < vids.length; i++) {
             vids[i].classList.remove('__tvbp_fs_video');
+        }
+        var ancs = document.querySelectorAll('.__tvbp_fs_ancestor');
+        for (var j = 0; j < ancs.length; j++) {
+            ancs[j].classList.remove('__tvbp_fs_ancestor');
         }
         var frames = document.querySelectorAll('iframe');
         for (var fi = 0; fi < frames.length; fi++) {
