@@ -387,6 +387,16 @@ private struct BrowserTopBarView: View {
                         .frame(width: 46, height: 46)
                 }
 
+                Button {
+                    store.toggleAdBlockForCurrentSite()
+                    store.isToolbarFocused = false
+                } label: {
+                    Image(systemName: store.isAdBlockActiveForCurrentSite ? "shield.fill" : "shield.slash")
+                        .font(.system(size: 20))
+                        .foregroundColor(store.isAdBlockActiveForCurrentSite ? .green : .orange)
+                        .frame(width: 46, height: 46)
+                }
+
                 Button { store.toggleBookmarkForCurrentPage() } label: {
                     Image(systemName: store.isCurrentPageBookmarked ? "star.fill" : "star")
                         .font(.system(size: 20))

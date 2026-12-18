@@ -38,6 +38,9 @@ final class TVBrowserCoreTests: XCTestCase {
         XCTAssertTrue(engine.shouldBlock(url: adURL, isMainFrame: false))
         XCTAssertFalse(engine.shouldBlock(url: adURL, isMainFrame: true))
         XCTAssertFalse(engine.shouldBlock(url: ytURL, isMainFrame: false))
+        XCTAssertFalse(engine.shouldBlock(url: adURL, isMainFrame: false, pageHost: "phim.nguonc.com", whitelistedHosts: ["nguonc.com"]))
+        XCTAssertFalse(AdBlockEngine.cosmeticHideCSS.contains(".ad-container"))
+        XCTAssertTrue(AdBlockEngine.youtubeCosmeticHideCSS.contains("ytd-ad-slot-renderer"))
     }
 
     func testCursorPhysicsClampingAndEdgeScroll() {

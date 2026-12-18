@@ -114,12 +114,50 @@ static BOOL TVBPSetBoolSelector(id target, NSString *selectorName, BOOL value) {
 
 static id _Nullable TVBPDefaultWebsiteDataStore(void) {
     TVBPEnsureWebKitLoaded();
-    Class storeClass = NSClassFromString(@"WKWebsiteDataStore");
-    SEL defaultSel = NSSelectorFromString(@"defaultDataStore");
-    if (storeClass == Nil || ![storeClass respondsToSelector:defaultSel]) {
-        return nil;
-    }
-    return ((id (*)(id, SEL))objc_msgSend)((id)storeClass, defaultSel);
+    static id sharedStore = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // On tvOS 18-26 (and especially inside LiveContainerTV), WebKit's default Library/WebKit/WebsiteData
+        // path fails sandbox extension creation (NSCocoaErrorDomain Code=513 Operation not permitted).
+        // Redirect all persistent website storage into our writable Caches/TVBrowserProWebData folder.
+        Class cfgClass = NSClassFromString(@"_WKWebsiteDataStoreConfiguration");
+        Class storeClass = NSClassFromString(@"WKWebsiteDataStore");
+        SEL initWithCfgSel = NSSelectorFromString(@"_initWithConfiguration:");
+        if (cfgClass != Nil && storeClass != Nil && [storeClass instancesRespondToSelector:initWithCfgSel]) {
+            id cfg = [[cfgClass alloc] init];
+            NSURL *caches = [[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+            if (cfg != nil && caches != nil) {
+                NSURL *base = [caches URLByAppendingPathComponent:@"TVBrowserProWebData" isDirectory:YES];
+                NSDictionary<NSString *, NSString *> *folderSelectors = @{
+                    @"_setIndexedDBDatabaseDirectory:": @"IndexedDB",
+                    @"_setWebStorageDirectory:": @"LocalStorage",
+                    @"_setCacheStorageDirectory:": @"CacheStorage",
+                    @"setGeneralStorageDirectory:": @"General",
+                    @"_setServiceWorkerRegistrationDirectory:": @"ServiceWorkers",
+                    @"_setResourceLoadStatisticsDirectory:": @"ResourceLoadStatistics",
+                    @"setNetworkCacheDirectory:": @"NetworkCache",
+                    @"_setMediaKeysStorageDirectory:": @"MediaKeys",
+                };
+                for (NSString *selName in folderSelectors) {
+                    SEL sel = NSSelectorFromString(selName);
+                    if (![cfg respondsToSelector:sel]) continue;
+                    NSURL *dir = [base URLByAppendingPathComponent:folderSelectors[selName] isDirectory:YES];
+                    [[NSFileManager defaultManager] createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                    ((void (*)(id, SEL, id))objc_msgSend)(cfg, sel, dir);
+                }
+                id customStore = ((id (*)(id, SEL, id))objc_msgSend)([storeClass alloc], initWithCfgSel, cfg);
+                if (customStore != nil) {
+                    sharedStore = customStore;
+                    return;
+                }
+            }
+        }
+        SEL defaultSel = NSSelectorFromString(@"defaultDataStore");
+        if (storeClass != Nil && [storeClass respondsToSelector:defaultSel]) {
+            sharedStore = ((id (*)(id, SEL))objc_msgSend)((id)storeClass, defaultSel);
+        }
+    });
+    return sharedStore;
 }
 
 @interface TVBPWebKitView ()

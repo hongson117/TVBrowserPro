@@ -171,6 +171,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
     public var searchEngine: SearchEngine
     public var userAgentProfile: UserAgentProfile
     public var adBlockerEnabled: Bool
+    public var adBlockWhitelistedHosts: [String]
     public var preferNativeVideoPlayer: Bool
     public var pageZoomPercent: Int
     public var cursorSensitivity: Double
@@ -181,6 +182,7 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         searchEngine: SearchEngine = .google,
         userAgentProfile: UserAgentProfile = .desktopSafari,
         adBlockerEnabled: Bool = true,
+        adBlockWhitelistedHosts: [String] = [],
         preferNativeVideoPlayer: Bool = true,
         pageZoomPercent: Int = 100,
         cursorSensitivity: Double = 1.0,
@@ -190,11 +192,33 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         self.searchEngine = searchEngine
         self.userAgentProfile = userAgentProfile
         self.adBlockerEnabled = adBlockerEnabled
+        self.adBlockWhitelistedHosts = adBlockWhitelistedHosts
         self.preferNativeVideoPlayer = preferNativeVideoPlayer
         self.pageZoomPercent = min(max(pageZoomPercent, 75), 150)
         self.cursorSensitivity = min(max(cursorSensitivity, 0.4), 2.5)
         self.remoteServerEnabled = remoteServerEnabled
         self.diagnosticLogServerEnabled = diagnosticLogServerEnabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case searchEngine, userAgentProfile, adBlockerEnabled, adBlockWhitelistedHosts
+        case preferNativeVideoPlayer, pageZoomPercent, cursorSensitivity
+        case remoteServerEnabled, diagnosticLogServerEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.searchEngine = try c.decodeIfPresent(SearchEngine.self, forKey: .searchEngine) ?? .google
+        self.userAgentProfile = try c.decodeIfPresent(UserAgentProfile.self, forKey: .userAgentProfile) ?? .desktopSafari
+        self.adBlockerEnabled = try c.decodeIfPresent(Bool.self, forKey: .adBlockerEnabled) ?? true
+        self.adBlockWhitelistedHosts = try c.decodeIfPresent([String].self, forKey: .adBlockWhitelistedHosts) ?? []
+        self.preferNativeVideoPlayer = try c.decodeIfPresent(Bool.self, forKey: .preferNativeVideoPlayer) ?? true
+        let zoom = try c.decodeIfPresent(Int.self, forKey: .pageZoomPercent) ?? 100
+        self.pageZoomPercent = min(max(zoom, 75), 150)
+        let sens = try c.decodeIfPresent(Double.self, forKey: .cursorSensitivity) ?? 1.0
+        self.cursorSensitivity = min(max(sens, 0.4), 2.5)
+        self.remoteServerEnabled = try c.decodeIfPresent(Bool.self, forKey: .remoteServerEnabled) ?? true
+        self.diagnosticLogServerEnabled = try c.decodeIfPresent(Bool.self, forKey: .diagnosticLogServerEnabled) ?? true
     }
 }
 

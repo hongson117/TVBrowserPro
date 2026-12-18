@@ -7,15 +7,20 @@ enum NativeKeyboardMode {
 }
 
 /// Triggers the official tvOS full-screen system keyboard (with Siri Dictation AND Apple's native
-/// iPhone/iPad Continuity Keyboard notification) directly via UIKit `UITextField.becomeFirstResponder()`.
+/// iPhone/iPad Continuity Keyboard notification) safely inside a dedicated UIAlertController / retained UITextField.
+/// Never removes the UITextField synchronously inside UIControl editing callbacks to prevent UIKit use-after-free
+/// crashes on tvOS 26.x when _UISystemInputViewController finishes resigning first responder.
 @MainActor
-final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
+final class NativeTVKeyboardPresenter: NSObject, ObservableObject, UITextFieldDelegate {
     static let shared = NativeTVKeyboardPresenter()
 
     @Published private(set) var isPresenting: Bool = false
 
-    private weak var activeTextField: UITextField?
+    // Strong retention until asynchronous post-dismiss cleanup so UIKit never messages a freed UITextField.
+    private var retainedTextField: UITextField?
     private weak var activeAlert: UIAlertController?
+    private var pendingInitialText: String = ""
+    private var pendingCompletion: ((_ text: String, _ didSubmit: Bool, _ cancelled: Bool) -> Void)?
     private var completionFired = false
 
     private override init() {
@@ -38,53 +43,33 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
             return
         }
 
-        let hostView = Self.topMostViewController(from: rootVC).view ?? rootVC.view!
+        let presenterVC = Self.topMostViewController(from: rootVC)
+        let hostView = Self.safeSubviewContainer(in: hostWindow, rootVC: rootVC)
+
         let textField = UITextField(frame: CGRect(x: 0, y: 0, width: 4, height: 4))
         textField.alpha = 0.02
+        textField.delegate = self
         configure(textField: textField, placeholder: placeholder.isEmpty ? title : placeholder, initialText: initialText, mode: mode)
 
         completionFired = false
         isPresenting = true
-        activeTextField = textField
+        pendingInitialText = initialText
+        pendingCompletion = onComplete
+        retainedTextField = textField
 
-        // User pressed the keyboard primary button (Search / Go / Done) on Apple TV or iPhone Continuity Keyboard.
-        textField.addAction(UIAction { [weak self, weak textField] _ in
-            guard let self, !self.completionFired else { return }
-            self.completionFired = true
-            let typed = textField?.text ?? ""
-            textField?.removeFromSuperview()
-            self.activeTextField = nil
-            self.isPresenting = false
-            TVBPLogger.shared.info("KEYBOARD", "Native tvOS keyboard submitted (\(typed.count) chars)")
-            onComplete(typed, true, false)
-        }, for: .editingDidEndOnExit)
-
-        // User backed out with Siri Remote Menu button or closed keyboard on iPhone.
-        textField.addAction(UIAction { [weak self, weak textField] _ in
-            guard let self, !self.completionFired else { return }
-            self.completionFired = true
-            let typed = textField?.text ?? ""
-            textField?.removeFromSuperview()
-            self.activeTextField = nil
-            self.isPresenting = false
-            let changed = (typed != initialText)
-            TVBPLogger.shared.info("KEYBOARD", "Native tvOS keyboard ended (changed=\(changed), chars=\(typed.count))")
-            onComplete(typed, false, !changed)
-        }, for: .editingDidEnd)
+        textField.addTarget(self, action: #selector(handleEditingDidEndOnExit(_:)), for: .editingDidEndOnExit)
+        textField.addTarget(self, action: #selector(handleEditingDidEnd(_:)), for: .editingDidEnd)
 
         hostView.addSubview(textField)
-        let became = textField.becomeFirstResponder()
-        if became {
+        if textField.becomeFirstResponder() {
             TVBPLogger.shared.info("KEYBOARD", "Opened native tvOS full-screen keyboard (iPhone Continuity ready) for '\(title)'")
             return
         }
 
-        // Fallback: if direct becomeFirstResponder was deferred, present UIAlertController with textField.
         TVBPLogger.shared.warn("KEYBOARD", "Direct UITextField.becomeFirstResponder returned false; using UIAlertController fallback")
-        textField.removeFromSuperview()
-        activeTextField = nil
+        scheduleCleanup(textField: textField)
         presentAlertFallback(
-            on: Self.topMostViewController(from: rootVC),
+            on: presenterVC,
             title: title,
             placeholder: placeholder,
             initialText: initialText,
@@ -93,15 +78,60 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
         )
     }
 
+    @objc private func handleEditingDidEndOnExit(_ sender: UITextField) {
+        finishHiddenField(sender, didSubmit: true)
+    }
+
+    @objc private func handleEditingDidEnd(_ sender: UITextField) {
+        finishHiddenField(sender, didSubmit: false)
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        finishHiddenField(textField, didSubmit: true)
+        return true
+    }
+
+    private func finishHiddenField(_ field: UITextField, didSubmit: Bool) {
+        guard !completionFired else { return }
+        completionFired = true
+
+        let typed = field.text ?? ""
+        let initial = pendingInitialText
+        let completion = pendingCompletion
+        pendingCompletion = nil
+
+        let changed = (typed != initial)
+        TVBPLogger.shared.info("KEYBOARD", "Native tvOS keyboard finished (submit=\(didSubmit), changed=\(changed), chars=\(typed.count))")
+
+        // Defer both UITextField removal and SwiftUI navigation mutation until after UIKit finishes
+        // dismissing _UISystemInputViewController on the next runloop turn.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            self.isPresenting = false
+            completion?(typed, didSubmit, !didSubmit && !changed)
+        }
+        scheduleCleanup(textField: field)
+    }
+
+    private func scheduleCleanup(textField: UITextField) {
+        textField.delegate = nil
+        textField.removeTarget(self, action: nil, for: .allEvents)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
+            textField.resignFirstResponder()
+            textField.removeFromSuperview()
+            if self?.retainedTextField === textField {
+                self?.retainedTextField = nil
+            }
+        }
+    }
+
     func dismissIfActive() {
-        if let tf = activeTextField {
-            completionFired = true
-            tf.resignFirstResponder()
-            tf.removeFromSuperview()
-            activeTextField = nil
+        completionFired = true
+        pendingCompletion = nil
+        if let tf = retainedTextField {
+            scheduleCleanup(textField: tf)
         }
         if let alert = activeAlert {
-            completionFired = true
             alert.dismiss(animated: false)
             activeAlert = nil
         }
@@ -116,6 +146,7 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
         mode: NativeKeyboardMode,
         onComplete: @escaping (_ text: String, _ didSubmit: Bool, _ cancelled: Bool) -> Void
     ) {
+        completionFired = false
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
         alert.addTextField { [weak self] tf in
             self?.configure(textField: tf, placeholder: placeholder, initialText: initialText, mode: mode)
@@ -125,15 +156,19 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
             self.completionFired = true
             let text = alert?.textFields?.first?.text ?? ""
             self.activeAlert = nil
-            self.isPresenting = false
-            onComplete(text, true, false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                self.isPresenting = false
+                onComplete(text, true, false)
+            }
         })
         alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { [weak self] _ in
             guard let self, !self.completionFired else { return }
             self.completionFired = true
             self.activeAlert = nil
-            self.isPresenting = false
-            onComplete(initialText, false, true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                self.isPresenting = false
+                onComplete(initialText, false, true)
+            }
         })
         activeAlert = alert
         presenter.present(alert, animated: true) {
@@ -189,6 +224,16 @@ final class NativeTVKeyboardPresenter: NSObject, ObservableObject {
             }
         }
         return scenes.first?.windows.first
+    }
+
+    private static func safeSubviewContainer(in window: UIWindow, rootVC: UIViewController) -> UIView {
+        if let rootView = rootVC.view {
+            if let effectView = rootView as? UIVisualEffectView {
+                return effectView.contentView
+            }
+            return rootView
+        }
+        return window
     }
 
     private static func topMostViewController(from root: UIViewController) -> UIViewController {

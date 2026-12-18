@@ -18,10 +18,15 @@ enum TVBPInjectedScripts {
     (function() {
         if (window.__tvbpInstalled) { return; }
         window.__tvbpInstalled = true;
+        window.__tvbpAdBlockEnabled = true;
         window.__tvbpNativeVideoLock = false;
         window.__tvbpCapturedStreams = window.__tvbpCapturedStreams || [];
         window.__tvbpFocusedInput = null;
         window.__tvbpFocusedFieldID = '';
+
+        var hostLower = String(location.hostname || '').toLowerCase();
+        var isYouTubeHost = (hostLower === 'youtube.com' || hostLower.endsWith('.youtube.com') || hostLower === 'youtu.be');
+        var isSubframe = (window.top !== window.self);
 
         function post(channel, payload) {
             try {
@@ -30,6 +35,160 @@ enum TVBPInjectedScripts {
                 }
             } catch (e) {}
         }
+
+        // Log video/embed iframe loads to Diagnostic Log Port (:8090) for instant debugging.
+        if (isSubframe && location.href && location.href.indexOf('http') === 0) {
+            post('tvbpLog', {
+                level: 'INFO',
+                message: 'IFRAME loaded: ' + String(location.href).slice(0, 200),
+                url: String(location.href || '')
+            });
+        }
+
+        // Anti-adblock defuser for non-YouTube streaming sites (prevents false adblock lockouts).
+        if (!isYouTubeHost) {
+            try { if (typeof window.canRunAds === 'undefined') window.canRunAds = true; } catch (e) {}
+            try { if (typeof window.isAdBlockActive === 'undefined') window.isAdBlockActive = false; } catch (e) {}
+            try { if (typeof window.adBlockDetected === 'undefined') window.adBlockDetected = false; } catch (e) {}
+        }
+
+        // Dedicated YouTube Ad Blocker: strip ad JSON payloads + instant skip fallback for HLS pre-rolls.
+        if (isYouTubeHost) {
+            function stripYTAdsObject(obj) {
+                if (!obj || typeof obj !== 'object') return obj;
+                try {
+                    var stripped = false;
+                    if (Array.isArray(obj.adPlacements) && obj.adPlacements.length > 0) { obj.adPlacements = []; stripped = true; }
+                    if (Array.isArray(obj.playerAds) && obj.playerAds.length > 0) { obj.playerAds = []; stripped = true; }
+                    if (Array.isArray(obj.adSlots) && obj.adSlots.length > 0) { obj.adSlots = []; stripped = true; }
+                    if (obj.adBreakHeartbeatParams) { delete obj.adBreakHeartbeatParams; stripped = true; }
+                    if (obj.adBreakParams) { delete obj.adBreakParams; stripped = true; }
+                    if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+                        stripYTAdsObject(obj.playerResponse);
+                    }
+                    if (stripped) {
+                        post('tvbpLog', { level: 'INFO', message: 'YT-ADBLOCK stripped ad payload from player response', url: String(location.href || '') });
+                    }
+                } catch (e) {}
+                return obj;
+            }
+
+            try {
+                var origJSONParse = JSON.parse;
+                JSON.parse = function() {
+                    var res = origJSONParse.apply(this, arguments);
+                    if (window.__tvbpAdBlockEnabled && res && typeof res === 'object' && (res.adPlacements || res.playerAds || res.adSlots || res.playerResponse)) {
+                        stripYTAdsObject(res);
+                    }
+                    return res;
+                };
+            } catch (e) {}
+
+            try {
+                if (window.Response && Response.prototype && Response.prototype.json) {
+                    var origRespJSON = Response.prototype.json;
+                    Response.prototype.json = function() {
+                        return origRespJSON.apply(this, arguments).then(function(data) {
+                            if (window.__tvbpAdBlockEnabled && data && typeof data === 'object') {
+                                stripYTAdsObject(data);
+                            }
+                            return data;
+                        });
+                    };
+                }
+            } catch (e) {}
+
+            try {
+                var _ytInitResp = window.ytInitialPlayerResponse;
+                if (_ytInitResp && window.__tvbpAdBlockEnabled) stripYTAdsObject(_ytInitResp);
+                Object.defineProperty(window, 'ytInitialPlayerResponse', {
+                    configurable: true,
+                    get: function() { return _ytInitResp; },
+                    set: function(val) {
+                        _ytInitResp = window.__tvbpAdBlockEnabled ? stripYTAdsObject(val) : val;
+                    }
+                });
+            } catch (e) {}
+
+            var ytWasInAd = false;
+            var ytSavedMuted = false;
+            setInterval(function() {
+                if (!window.__tvbpAdBlockEnabled) return;
+                try {
+                    var player = document.querySelector('.html5-video-player');
+                    var video = (player && player.querySelector('video')) || document.querySelector('video');
+                    var inAd = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+                    if (inAd && video) {
+                        if (!ytWasInAd) {
+                            ytWasInAd = true;
+                            ytSavedMuted = !!video.muted;
+                            post('tvbpLog', { level: 'INFO', message: 'YT-ADBLOCK detected ad-showing; fast-skipping', url: String(location.href || '') });
+                        }
+                        video.muted = true;
+                        if (isFinite(video.duration) && video.duration > 0 && video.duration < 600) {
+                            video.currentTime = Math.max(video.duration - 0.05, 0);
+                        }
+                        try { video.playbackRate = 16; } catch (e) {}
+                        var skipBtns = document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, button[id^="skip-button"]');
+                        for (var i = 0; i < skipBtns.length; i++) {
+                            try { skipBtns[i].click(); } catch (e) {}
+                        }
+                    } else if (ytWasInAd && video) {
+                        ytWasInAd = false;
+                        video.muted = ytSavedMuted;
+                        try { video.playbackRate = 1.0; } catch (e) {}
+                    }
+                } catch (e) {}
+            }, 160);
+        }
+
+        // Cross-origin iframe click & video extraction receiver (allows clicking Play inside embed14.streamc.xyz etc.)
+        window.addEventListener('message', function(ev) {
+            var d = ev && ev.data;
+            if (!d || typeof d !== 'object') return;
+            if (d.__tvbpBridge === 'click') {
+                var lx = Number(d.x) || 0;
+                var ly = Number(d.y) || 0;
+                var targetEl = document.elementFromPoint(lx, ly);
+                if (targetEl && targetEl.tagName === 'IFRAME' && targetEl.contentWindow) {
+                    var nr = targetEl.getBoundingClientRect();
+                    try { targetEl.contentWindow.postMessage({ __tvbpBridge: 'click', x: lx - nr.left, y: ly - nr.top }, '*'); } catch (e) {}
+                    return;
+                }
+                if (targetEl) {
+                    var clickable = (targetEl.closest && targetEl.closest('button, a, [role="button"], .vjs-big-play-button, .jw-display-icon-container, .art-icon, video')) || targetEl;
+                    ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(tp) {
+                        try {
+                            clickable.dispatchEvent(new MouseEvent(tp, { view: window, bubbles: true, cancelable: true, clientX: lx, clientY: ly, buttons: 1 }));
+                        } catch (e) {}
+                    });
+                    if (typeof clickable.click === 'function') {
+                        try { clickable.click(); } catch (e) {}
+                    }
+                    var vid = document.querySelector('video');
+                    if (vid && vid.paused) {
+                        try { vid.play(); } catch (e) {}
+                    }
+                }
+            } else if (d.__tvbpBridge === 'extractVideo') {
+                var vids = document.querySelectorAll('video');
+                for (var vi = 0; vi < vids.length; vi++) {
+                    var v = vids[vi];
+                    var s = v.currentSrc || v.src || '';
+                    if (!s && v.querySelector) {
+                        var se = v.querySelector('source[src]');
+                        if (se) s = se.src;
+                    }
+                    if (s) {
+                        recordMediaURL(s, 'iframe-dom', v);
+                    }
+                }
+                var nested = document.querySelectorAll('iframe');
+                for (var fi = 0; fi < nested.length; fi++) {
+                    try { nested[fi].contentWindow.postMessage({ __tvbpBridge: 'extractVideo' }, '*'); } catch (e) {}
+                }
+            }
+        });
 
         function formatArgs(args) {
             var out = [];
@@ -98,6 +257,13 @@ enum TVBPInjectedScripts {
 
         function recordMediaURL(rawUrl, source, videoEl) {
             if (!rawUrl || typeof rawUrl !== 'string') return;
+            // On YouTube, do not record temporary pre-roll ad HLS streams as main video candidates.
+            if (isYouTubeHost) {
+                var ytPlayer = document.querySelector('.html5-video-player');
+                if (ytPlayer && (ytPlayer.classList.contains('ad-showing') || ytPlayer.classList.contains('ad-interrupting'))) {
+                    return;
+                }
+            }
             var abs = rawUrl.indexOf('blob:') === 0 ? rawUrl : resolveAbsoluteURL(rawUrl);
             if (!abs) return;
 
@@ -300,22 +466,39 @@ enum TVBPInjectedScripts {
     """
 
     static func adBlockCSSScript(enabled: Bool) -> String {
-        let escapedCSS = AdBlockEngine.cosmeticHideCSS
+        let escapedGeneral = AdBlockEngine.cosmeticHideCSS
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "`", with: "\\`")
+            .replacingOccurrences(of: "$", with: "\\$")
+        let escapedYT = AdBlockEngine.youtubeCosmeticHideCSS
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "`", with: "\\`")
             .replacingOccurrences(of: "$", with: "\\$")
         return """
         (function() {
+            var enabled = \(enabled ? "true" : "false");
+            window.__tvbpAdBlockEnabled = enabled;
             var id = '__tvbp_adblock_css';
             var existing = document.getElementById(id);
-            if (!\(enabled ? "true" : "false")) {
+            if (!enabled) {
                 if (existing) existing.remove();
                 return;
             }
-            if (existing) return;
+            // Never inject cosmetic hide CSS inside cross-origin video embed iframes (prevents anti-adblock lockouts).
+            if (window.top !== window.self) {
+                if (existing) existing.remove();
+                return;
+            }
+            var host = String(location.hostname || '').toLowerCase();
+            var isYT = (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be');
+            var cssText = isYT ? `\(escapedYT)` : `\(escapedGeneral)`;
+            if (existing) {
+                existing.textContent = cssText;
+                return;
+            }
             var style = document.createElement('style');
             style.id = id;
-            style.textContent = `\(escapedCSS)`;
+            style.textContent = cssText;
             (document.head || document.documentElement).appendChild(style);
         })();
         """
@@ -381,6 +564,20 @@ enum TVBPInjectedScripts {
                 }
             }
             if (!el) return JSON.stringify({ isTextInput: false, isVideo: false, fieldID: '', value: '', placeholder: '', inputType: 'text' });
+
+            // Forward click into cross-origin iframes (e.g. movie embed players on nguonc.com / streamc.xyz).
+            if ((el.tagName || '').toUpperCase() === 'IFRAME' && el.contentWindow) {
+                var ifrRect = el.getBoundingClientRect();
+                try {
+                    el.contentWindow.postMessage({
+                        __tvbpBridge: 'click',
+                        x: x - ifrRect.left,
+                        y: y - ifrRect.top
+                    }, '*');
+                } catch (e) {}
+                try { el.focus(); } catch (e) {}
+                return JSON.stringify({ isTextInput: false, isVideo: true, fieldID: '', value: '', placeholder: '', inputType: 'text' });
+            }
 
             function isEditable(node) {
                 if (!node) return false;
@@ -812,6 +1009,11 @@ enum TVBPInjectedScripts {
             var captured = window.__tvbpCapturedStreams || [];
             for (var k = captured.length - 1; k >= 0; k--) {
                 out.push(captured[k]);
+            }
+            // Ask cross-origin video iframes (e.g. streamc.xyz) to report their internal video URLs too.
+            var iframes = document.querySelectorAll('iframe');
+            for (var fi = 0; fi < iframes.length; fi++) {
+                try { iframes[fi].contentWindow.postMessage({ __tvbpBridge: 'extractVideo' }, '*'); } catch (e) {}
             }
             return JSON.stringify({ hasVideoElement: !!chosen, candidates: out });
         })();

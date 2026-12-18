@@ -379,6 +379,38 @@ final class BrowserStore: ObservableObject {
         showToast("Đã xóa toàn bộ lịch sử")
     }
 
+    var isCurrentSiteAdBlockWhitelisted: Bool {
+        guard let url = activeTab?.urlString, !url.isEmpty else { return false }
+        return AdBlockEngine.isHost(url, whitelistedIn: settings.adBlockWhitelistedHosts)
+    }
+
+    var isAdBlockActiveForCurrentSite: Bool {
+        settings.adBlockerEnabled && !isCurrentSiteAdBlockWhitelisted
+    }
+
+    func toggleAdBlockForCurrentSite() {
+        guard let tab = activeTab, !tab.isHome, !tab.urlString.isEmpty else { return }
+        let host = AdBlockEngine.normalizeSiteHost(tab.urlString)
+        guard !host.isEmpty else { return }
+
+        if AdBlockEngine.isHost(host, whitelistedIn: settings.adBlockWhitelistedHosts) {
+            updateSettings { s in
+                s.adBlockWhitelistedHosts.removeAll { AdBlockEngine.normalizeSiteHost($0) == host || host.hasSuffix(".\(AdBlockEngine.normalizeSiteHost($0))") }
+            }
+            tab.engine.setAdBlockCosmeticEnabled(settings.adBlockerEnabled)
+            showToast("Đã BẬT chặn quảng cáo cho \(host)")
+            TVBPLogger.shared.info("ADBLOCK", "Removed \(host) from AdBlock whitelist")
+        } else {
+            updateSettings { s in
+                s.adBlockWhitelistedHosts.append(host)
+            }
+            tab.engine.setAdBlockCosmeticEnabled(false)
+            showToast("Đã TẮT chặn quảng cáo riêng cho \(host) — đang tải lại")
+            TVBPLogger.shared.info("ADBLOCK", "Added \(host) to AdBlock whitelist")
+        }
+        tab.engine.reload()
+    }
+
     // MARK: - Settings & Privacy
 
     func updateSettings(_ mutate: (inout BrowserSettings) -> Void) {
@@ -392,8 +424,9 @@ final class BrowserStore: ObservableObject {
             if settings.userAgentProfile != oldUA {
                 tab.engine.setUserAgent(settings.userAgentProfile.userAgentString)
             }
+            let effectiveAdBlock = settings.adBlockerEnabled && !AdBlockEngine.isHost(tab.urlString, whitelistedIn: settings.adBlockWhitelistedHosts)
             if settings.adBlockerEnabled != oldAdBlock {
-                tab.engine.setAdBlockCosmeticEnabled(settings.adBlockerEnabled)
+                tab.engine.setAdBlockCosmeticEnabled(effectiveAdBlock)
             }
             if settings.pageZoomPercent != oldZoom {
                 tab.engine.setPageZoom(percent: settings.pageZoomPercent)
@@ -776,7 +809,13 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
             TVBPLogger.shared.warn("NAV", "Blocked disallowed scheme: \(url.absoluteString)")
             return false
         }
-        if settings.adBlockerEnabled && adBlocker.shouldBlock(url: url, isMainFrame: isMainFrame) {
+        let pageHost = engine.currentURL?.host
+        if settings.adBlockerEnabled && adBlocker.shouldBlock(
+            url: url,
+            isMainFrame: isMainFrame,
+            pageHost: pageHost,
+            whitelistedHosts: settings.adBlockWhitelistedHosts
+        ) {
             TVBPLogger.shared.debug("ADBLOCK", "Blocked ad subframe: \(url.host ?? url.absoluteString)")
             return false
         }
@@ -813,6 +852,8 @@ extension BrowserStore: BrowserEngineAdapterDelegate {
         }
         if let urlStr = url?.absoluteString, !urlStr.isEmpty, urlStr != "about:blank" {
             tab.urlString = urlStr
+            let effectiveAdBlock = settings.adBlockerEnabled && !AdBlockEngine.isHost(urlStr, whitelistedIn: settings.adBlockWhitelistedHosts)
+            tab.engine.setAdBlockCosmeticEnabled(effectiveAdBlock)
             let cleanTitle = (title?.isEmpty == false) ? title! : URLResolver.displayAddress(for: urlStr)
             tab.title = cleanTitle
             history = persistence.recordVisit(title: cleanTitle, urlString: urlStr, existing: history)
