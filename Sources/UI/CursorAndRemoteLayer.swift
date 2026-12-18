@@ -44,7 +44,7 @@ final class TVBPWebSurfaceViewController: UIViewController {
     private var activeController: GCController?
 
     override var canBecomeFirstResponder: Bool { true }
-    override var preferredFocusEnvironments: [UIPreferredFocusEnvironment] {
+    override var preferredFocusEnvironments: [UIFocusEnvironment] {
         isInputActive ? [focusHostView] : []
     }
 

@@ -36,21 +36,12 @@ struct HomeScreenView: View {
 
     private var headerSection: some View {
         HStack(alignment: .center, spacing: 20) {
-            HStack(spacing: 16) {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(hex: "#38BDF8"), Color(hex: "#6366F1")],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 64, height: 64)
-                    .overlay(
-                        Image(systemName: "globe")
-                            .font(.system(size: 32, weight: .bold))
-                            .foregroundColor(.white)
-                    )
+            HStack(spacing: 18) {
+                Image("BrandLogo3D")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 78, height: 78)
+                    .shadow(color: Color.cyan.opacity(0.45), radius: 12, x: 0, y: 4)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("TV Browser Pro")
